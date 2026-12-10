@@ -512,3 +512,4 @@ async function boot() {
   setInterval(() => refresh().catch(() => {}), 3000);
 }
 boot();
+if (import.meta.env.DEV) (window as any).__so = { cardModal, wheelModal, modal };
