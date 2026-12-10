@@ -1,12 +1,13 @@
 import './style.css';
 import { parseUnits, type Address } from 'viem';
 import {
-  account, connect, disconnect, DEP, CHAIN, EXPLORER, PENDING, ZERO, errText, readBoard, readGlobals, readPlayers,
-  readWallet, recentEvents, pub, tx, wallets, type Player, type Tile,
+  account, connect, disconnect, DEP, CHAIN, PENDING, ZERO, CHAIN_ID, errText, readBoard, readGlobals, readPlayers, readNames,
+  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, type Player, type Tile,
 } from './chain';
 import {
   BOARD_BG, CARDS, CH, COLS, COMPANIES, GROUPS, GROUP_ICON, SPECIAL, WHEEL, companyIndex, icon, isCompany, rc,
 } from './data';
+import { sfx, wheelTicks, prefs, setMusic, setSfx, unlock } from './sound';
 
 // ------------------------------------------------------------------ helpers
 const $ = (id: string) => document.getElementById(id)!;
@@ -18,15 +19,24 @@ const usd = (v: bigint | number) => {
 const esc = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 const short = (a: string) => a.slice(0, 6) + '…' + a.slice(-4);
 const same = (a?: string | null, b?: string | null) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
-const nameOf = (a: string) => (same(a, account) ? 'You' : short(a));
-const hash = (a: string) => parseInt(a.slice(2, 10), 16);
-const pawnColor = (a: string) => (same(a, account) ? '#FFF07A' : COLS[(hash(a) % 7) + 1]);
-const pawnLabel = (a: string) => (same(a, account) ? 'Y' : a.slice(2, 4).toUpperCase());
-const tileName = (i: number) => (isCompany(i) ? COMPANIES[companyIndex(i)][0] : SPECIAL[i].t);
+const now = () => Math.floor(Date.now() / 1000);
 const fmtLeft = (s: number) => {
   if (s <= 0) return 'now';
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
   return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`;
+};
+const tileName = (i: number) => (isCompany(i) ? COMPANIES[companyIndex(i)][0] : SPECIAL[i].t);
+
+// Player identity: vivid colours (you are always yellow), names from the contract.
+const PCOLS = ['#FF6B6B', '#46C2FF', '#B27CFF', '#3BE8A0', '#FF9F1C', '#FF6FD8', '#00E0D0', '#C8F542', '#FF8A65', '#8C9EFF'];
+const YOU = '#FFE14D';
+const hashA = (a: string) => parseInt(a.slice(2, 10), 16);
+const colorOf = (a: string) => (same(a, account) ? YOU : PCOLS[hashA(a) % PCOLS.length]);
+const nameOf = (a: string) => (same(a, account) ? 'You' : st.names.get(a.toLowerCase()) || short(a));
+const labelOf = (a: string) => {
+  const n = st.names.get(a.toLowerCase());
+  if (n) return n.slice(0, 1).toUpperCase();
+  return same(a, account) ? 'Y' : a.slice(2, 4).toUpperCase();
 };
 
 // ------------------------------------------------------------------ state
@@ -35,70 +45,160 @@ const st = {
   sel: 0,
   board: [] as Tile[],
   players: [] as { addr: Address; p: Player }[],
+  names: new Map<string, string>(),
   me: null as Player | null,
   g: { bank: 0n, cooldown: 0, seasonEnd: 0, season: 1 },
   w: null as null | { usdc: bigint; allowance: bigint; eth: bigint; lastClaim: number },
   events: [] as Ev[],
+  seen: new Set<string>(),
   lastBlock: 0n,
   dice: [3, 4] as [number, number],
   anim: new Map<string, number>(),
   busy: false,
+  modalOpen: false,
+  flyPick: false,
+  hl: '' as string,
   status: '',
-  loaded: false,
-  sig: '',
+  decideSig: '',
+  sessionGas: 0n,
+  myTxs: new Set<string>(),
 };
 
-// ------------------------------------------------------------------ rendering
+// ------------------------------------------------------------------ layout (built once) + partial redraws
+function buildStage() {
+  const el = $('stage');
+  el.style.background = BOARD_BG;
+  el.innerHTML = `<div class="board" id="board"><div id="tiles" style="display:contents"></div>
+    <div class="centerwrap">
+      <div class="boardcenter">
+        <div class="smudge a"></div><div class="smudge b"></div>
+        <svg viewBox="0 0 660 660" class="chart" aria-hidden="true" fill="none" stroke="${CH}" stroke-width="3" stroke-linecap="round" opacity=".4"><path d="M80 560 L160 490 L220 520 L300 400 L360 440 L450 290 L520 330 L590 170"/><path d="M560 170 l32 -4 -6 32"/></svg>
+        <div class="title">StocksOver</div>
+        <div class="subtitle" id="sub"></div>
+        <div class="dice" id="dice">${dieHtml(0)}${dieHtml(1)}</div>
+        <button class="btn chalkbtn roll" id="roll" style="--c:#FFF07A">ROLL</button>
+        <div class="status" id="status"></div>
+        <div class="meta" id="meta"></div>
+      </div>
+    </div>
+    <div id="pawnlayer" class="pawnlayer"></div>
+  </div>
+  <div class="side" id="side"></div>`;
+  $('roll').onclick = () => act('roll');
+  setDice(st.dice, false);
+}
+
+function draw() {
+  drawTiles();
+  drawPawns();
+  drawCenter();
+  drawSide();
+  drawHeader();
+  tick();
+}
+
+function drawTiles() {
+  $('tiles').innerHTML = Array.from({ length: 32 }, (_, i) => {
+    const [r, c] = rc(i);
+    const t = st.board[i];
+    const owner = t && t.owner !== ZERO ? t.owner : null;
+    const cls = ['tile', st.sel === i ? 'sel' : '', owner && same(owner, account) ? 'mine' : '', owner && st.hl && same(owner, st.hl) ? 'hl' : '', st.flyPick && isCompany(i) ? 'pick' : ''].join(' ');
+    return `<button class="${cls}" data-i="${i}" aria-label="${tileName(i)}" style="grid-row:${r};grid-column:${c};${owner ? `--o:${colorOf(owner)}` : ''}">${tileHtml(i)}</button>`;
+  }).join('');
+  $('tiles').querySelectorAll<HTMLElement>('.tile').forEach(b => (b.onclick = () => tileClick(+b.dataset.i!)));
+}
+
 function tileHtml(i: number) {
-  const sel = st.sel === i;
-  const comp = isCompany(i);
-  if (comp) {
+  if (isCompany(i)) {
     const k = companyIndex(i), g = Math.floor(k / 3), c = COLS[g], t = st.board[i];
     const owner = t && t.owner !== ZERO ? t.owner : null;
-    return `<div class="tb" style="border-color:${c}"></div>${sel ? '<div class="tsel"></div>' : ''}
-      <div class="tband" style="background:${c}"></div>
-      <div class="tin" style="padding-top:10px">${icon(GROUP_ICON[g], c, 27, 2.4)}
+    return `${owner ? '<div class="tint"></div>' : ''}<div class="tb" style="border-color:${c}"></div>
+      <div class="tband" style="background:${owner ? colorOf(owner) : c}">${owner ? `<span>${esc(same(owner, account) ? 'YOURS' : nameOf(owner))}</span>` : ''}</div>
+      <div class="tin">${icon(GROUP_ICON[g], c, 26, 2.4)}
         <div class="tick">${COMPANIES[k][0]}</div>
-        <div class="tprice">${t ? usd(t.price) : '…'}</div></div>
-      ${owner ? `<div class="stamp">${same(owner, account) ? 'YOU' : owner.slice(2, 6)} ✓</div>` : ''}`;
+        <div class="tprice">${t ? usd(t.price) : '…'}</div></div>`;
   }
   const s = SPECIAL[i];
-  return `<div class="tb" style="border-color:${CH}"></div>${sel ? '<div class="tsel"></div>' : ''}
+  return `<div class="tb" style="border-color:${CH}"></div>
     <div class="tin">${icon(s.ic, CH, 33, 2.4)}
       <div class="tick" style="font-size:${s.t.length > 6 ? 12 : 15}px">${s.t}</div>
       <div class="tsub">${s.sub}</div></div>`;
 }
 
-function pawnsAt(i: number) {
-  const here = st.players.filter(x => (st.anim.get(x.addr.toLowerCase()) ?? x.p.pos) === i && !x.p.out);
-  here.sort((a, b) => (same(a.addr, account) ? -1 : same(b.addr, account) ? 1 : 0));
-  const shown = here.slice(0, 3).map(x => pawn(x.addr)).join('');
-  return shown + (here.length > 3 ? `<div class="pawn more">+${here.length - 3}</div>` : '');
+// Pawns live on their own layer so they can slide between squares.
+const CELL = 880 / 9;
+function drawPawns() {
+  const layer = $('pawnlayer');
+  const live = st.players.filter(x => x.p.joined && (!x.p.out || same(x.addr, account)));
+  const byTile = new Map<number, string[]>();
+  for (const x of live) {
+    const pos = st.anim.get(x.addr.toLowerCase()) ?? x.p.pos;
+    if (!byTile.has(pos)) byTile.set(pos, []);
+    byTile.get(pos)!.push(x.addr.toLowerCase());
+  }
+  const keep = new Set<string>();
+  for (const [pos, list] of byTile) {
+    list.sort((a, b) => (same(a, account) ? 1 : same(b, account) ? -1 : 0)); // you on top
+    const [r, c] = rc(pos);
+    const n = Math.min(list.length, 4);
+    list.forEach((a, k) => {
+      keep.add(a);
+      let el = layer.querySelector<HTMLElement>(`[data-p="${a}"]`);
+      if (!el) {
+        el = document.createElement('div');
+        el.dataset.p = a;
+        layer.appendChild(el);
+      }
+      const me = same(a, account);
+      el.className = `pawn3 ${me ? 'me' : ''} ${st.hl && same(a, st.hl) ? 'hl' : ''}`;
+      el.style.setProperty('--pc', colorOf(a));
+      el.innerHTML = `<span>${esc(labelOf(a))}</span>${me ? '<i class="youtag">YOU</i>' : ''}`;
+      el.title = nameOf(a);
+      const slot = Math.min(k, 3);
+      const x = (c - 1) * CELL + CELL / 2 + (slot - (n - 1) / 2) * 22;
+      const y = (r - 1) * CELL + CELL - 22;
+      el.style.transform = `translate(${x - 16}px, ${y - 16}px)`;
+      el.style.zIndex = me ? '6' : String(3 + slot);
+    });
+  }
+  layer.querySelectorAll<HTMLElement>('[data-p]').forEach(el => { if (!keep.has(el.dataset.p!)) el.remove(); });
 }
-const pawn = (a: string) => `<div class="pawn" title="${a}" style="background:${pawnColor(a)}">${pawnLabel(a)}</div>`;
 
-function dieHtml(v: number, n: number) {
-  const face: Record<number, number[]> = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
-  return `<div class="die" style="transform:rotate(${n ? 6 : -5}deg)">${[...Array(9)].map((_, q) => `<div><i style="background:${face[v].includes(q) ? CH : 'transparent'}"></i></div>`).join('')}</div>`;
-}
-
-function centerHtml() {
+function drawCenter() {
   const me = st.me;
   let sub = 'every square is a real stock';
   if (!account) sub = 'connect your wallet to play';
-  else if (!me?.joined) sub = 'deposit test USDC to join the board';
+  else if (!me?.joined) sub = 'grab $100 of test money to join';
   else if (me.out) sub = 'out of money: deposit to play again';
-  return `<div class="center">
-    <div class="smudge a"></div><div class="smudge b"></div>
-    <svg viewBox="0 0 660 660" class="chart" aria-hidden="true" fill="none" stroke="${CH}" stroke-width="3" stroke-linecap="round" opacity=".5"><path d="M80 560 L160 490 L220 520 L300 400 L360 440 L450 290 L520 330 L590 170"/><path d="M560 170 l32 -4 -6 32"/></svg>
-    <div class="topline">buy it, rent it, take it over</div>
-    <div class="title">StocksOver</div>
-    <div class="subtitle">${sub}</div>
-    <div class="dice">${dieHtml(st.dice[0], 0)}${dieHtml(st.dice[1], 1)}</div>
-    <button class="btn chalkbtn roll" id="roll" style="--c:#FFF07A">ROLL</button>
-    <div class="status" id="status">${esc(st.status)}</div>
-    <div class="meta"><span>bank ${usd(st.g.bank)}</span><span>season ${st.g.season} · resets Monday in <b id="reset">${fmtLeft(st.g.seasonEnd - Math.floor(Date.now() / 1000))}</b></span></div>
-  </div>`;
+  else if (st.flyPick) sub = 'click a company tile to fly there';
+  $('sub').textContent = sub;
+  $('meta').innerHTML = `<span>bank ${usd(st.g.bank)}</span><span>season ${st.g.season} · board resets Monday in <b id="reset">${fmtLeft(st.g.seasonEnd - now())}</b></span>`;
+  setStatus(st.status);
+}
+
+function drawSide() {
+  $('side').innerHTML = `${cardHtml()}${playersHtml()}${feedHtml()}`;
+  $('side').querySelectorAll<HTMLElement>('[data-pl]').forEach(r => {
+    r.onmouseenter = () => { st.hl = r.dataset.pl!; drawTiles(); drawPawns(); };
+    r.onmouseleave = () => { st.hl = ''; drawTiles(); drawPawns(); };
+    r.onclick = () => {
+      const x = st.players.find(p => same(p.addr, r.dataset.pl));
+      if (x) { st.sel = st.anim.get(x.addr.toLowerCase()) ?? x.p.pos; drawTiles(); drawSide(); }
+    };
+  });
+}
+
+function infoRows(i: number): [string, string][] {
+  const k = companyIndex(i), t = st.board[i];
+  const [tk, , share] = COMPANIES[k];
+  const owner = t && t.owner !== ZERO ? t.owner : null;
+  const rows: [string, string][] = [['1 share', usd(share)], ['Tile price', t ? usd(t.price) : '…'], ['Owner', owner ? nameOf(owner) : 'nobody']];
+  if (owner && t) {
+    rows.push(['Stock inside', `${(Number(t.stockAmount) / 1e18).toLocaleString('en-US', { maximumFractionDigits: 4 })} ${tk}`]);
+    rows.push(['Rent', usd((t.price * 1000n) / 10000n)]);
+    rows.push(['Take over', usd((t.price * 12000n) / 10000n)]);
+  } else if (t) rows.push(['You would get', `${(Number(t.price) / 1e6 / share).toLocaleString('en-US', { maximumFractionDigits: 4 })} ${tk}`]);
+  return rows;
 }
 
 function cardHtml() {
@@ -109,182 +209,198 @@ function cardHtml() {
       <div class="chead">${icon(s.ic, CH, 46, 2.4)}<div class="cbig" style="font-size:${s.t.length > 8 ? 32 : 44}px">${s.t}</div></div>
       <div class="cdesc">${s.rule}</div></div></div>`;
   }
-  const k = companyIndex(i), g = Math.floor(k / 3), c = COLS[g], t = st.board[i];
-  const [tk, nm, share] = COMPANIES[k];
-  const owner = t && t.owner !== ZERO ? t.owner : null;
-  const shares = t ? Number(t.stockAmount) / 1e18 : 0;
-  const rows: [string, string][] = [
-    ['1 share', usd(share)],
-    ['Tile price', t ? usd(t.price) : '…'],
-    ['Owner', owner ? nameOf(owner) : 'nobody'],
-  ];
-  if (owner) {
-    rows.push(['Stock inside', `${shares.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${tk}`]);
-    rows.push(['Rent', usd((t.price * 1000n) / 10000n)]);
-    rows.push(['Take over', usd((t.price * 12000n) / 10000n)]);
-  } else if (t) {
-    rows.push(['You would get', `${(Number(t.price) / 1e6 / share).toLocaleString('en-US', { maximumFractionDigits: 4 })} ${tk}`]);
-  }
+  const k = companyIndex(i), g = Math.floor(k / 3), c = COLS[g];
   return `<div class="card" style="--c:${c}"><div class="cb"></div><div class="ci">
-    <div class="chead">${icon(GROUP_ICON[g], c, 46, 2.4)}<div class="cbig">${tk}</div></div>
-    <div class="cdesc">${esc(nm)} · ${GROUPS[g]}</div>
-    ${rows.map(r => `<div class="row"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('')}</div></div>`;
+    <div class="chead">${icon(GROUP_ICON[g], c, 46, 2.4)}<div class="cbig">${COMPANIES[k][0]}</div></div>
+    <div class="cdesc">${esc(COMPANIES[k][1])} · ${GROUPS[g]}</div>
+    ${infoRows(i).map(r => `<div class="row"><span>${r[0]}</span><span>${esc(r[1])}</span></div>`).join('')}</div></div>`;
 }
-
-function actionHtml(): string {
-  if (!account) {
-    return panel('Sign in', `<p>Connect a wallet on ${CHAIN.name} to roll on the shared board.</p>${btn('connect', 'connect wallet', '#FFF07A')}`);
-  }
-  if (!DEP) return panel('Not deployed', `<p>No contracts found for this network yet.</p>`);
-  const me = st.me, w = st.w;
-  if (!me?.joined || me.out) {
-    const needEth = w && w.eth === 0n;
-    return panel(me?.out ? 'You are out' : 'Join the board', `
-      ${me?.out ? '<p>You ran out of money. Deposit again to keep playing. Your remaining tiles are still yours.</p>' : '<p>1. Get free test USDC. 2. Deposit some to the table. 3. Roll!</p>'}
-      ${needEth ? `<p class="warn">You need a little Base Sepolia ETH for gas. <a href="https://portal.cdp.coinbase.com/products/faucet" target="_blank" rel="noopener">Get some free here</a>.</p>` : ''}
-      <div class="btns">${btn('faucet', 'get $100 test USDC', '#B8F09E')}${btn('deposit', 'deposit', '#FFF07A')}</div>`);
-  }
-  const t = st.board[me.pendingTile];
-  switch (me.pending) {
-    case PENDING.Buy:
-      return panel(`Buy ${tileName(me.pendingTile)}?`, `<p>Nobody owns it. Pay ${usd(t.price)} and that money buys real (test) ${tileName(me.pendingTile)} stock, held in your tile.</p>
-        ${short$(me.balance, t.price)}
-        <div class="btns">${btn('buy', `buy · ${usd(t.price)}`, '#B8F09E', undefined, me.balance < t.price)}${btn('pass', 'skip', CH)}</div>`, true);
-    case PENDING.Takeover:
-      return panel(`Take over ${tileName(me.pendingTile)}?`, `<p>You paid rent to ${nameOf(t.owner)}. Take the tile for ${usd((t.price * 12n) / 10n)}: they get ${usd((t.price * 11n) / 10n)}, the bank keeps 10%.</p>
-        ${short$(me.balance, (t.price * 12n) / 10n)}
-        <div class="btns">${btn('takeover', `take over · ${usd((t.price * 12n) / 10n)}`, '#FF9E9E', undefined, me.balance < (t.price * 12n) / 10n)}${btn('pass', 'skip', CH)}</div>`, true);
-    case PENDING.Fly: {
-      const ok = isCompany(st.sel);
-      return panel('Fly anywhere', `<p>Click any company tile on the board, then fly there for $0.25. Or stay here for free.</p>
-        ${short$(me.balance, 250000n)}
-        <div class="btns">${ok ? btn('fly', `fly to ${tileName(st.sel)} · $0.25`, '#A3CCFF', undefined, me.balance < 250000n) : ''}${btn('pass', 'stay', CH)}</div>`, true);
-    }
-    case PENDING.RentDebt:
-    case PENDING.BankDebt: {
-      const rent = me.pending === PENDING.RentDebt;
-      const mine = st.board.map((x, i) => [x, i] as const).filter(([x]) => same(x.owner, account));
-      const what = rent ? `You can't pay ${usd(me.debt)} rent to ${nameOf(me.creditor)}. Hand them one of your tiles:` : `You can't pay ${usd(me.debt)} to the bank. Sell one of your tiles to the bank (it becomes free for anyone):`;
-      return panel(rent ? 'Rent due' : 'Bank bill due', `<p>${what}</p>
-        ${me.balance >= me.debt ? `<div class="btns">${btn('payDebt', `pay ${usd(me.debt)} in cash`, '#B8F09E')}</div><p class="dim">or give up a tile:</p>` : '<p class="dim">Or deposit more and pay in cash.</p>'}
-        <div class="btns">${btn('deposit', 'deposit', '#FFF07A')}</div>
-        <div class="btns">${mine.length ? mine.map(([x, i]) => btn(rent ? 'settleRent' : 'settleBank', `${tileName(i)} · ${usd(x.price)}`, '#FFC48C', i)).join('') : btn('settleNone', 'pay what I have', '#FFC48C')}</div>`, true);
-    }
-  }
-  return panel('Your table', `
-    <div class="row"><span>table balance</span><span>${usd(me.balance)}</span></div>
-    <div class="row"><span>wallet</span><span>${w ? usd(w.usdc) : '…'} tUSDC</span></div>
-    <div class="row"><span>tiles owned</span><span>${me.tilesOwned}</span></div>
-    <div class="btns">${btn('deposit', 'deposit', '#FFF07A')}${btn('withdraw', 'withdraw', CH)}${btn('faucet', '+$100 test', '#B8F09E')}</div>`);
-}
-const panel = (title: string, body: string, hot = false) =>
-  `<div class="card ${hot ? 'hot' : ''}" style="--c:${hot ? '#FFF07A' : CH}"><div class="cb ${hot ? '' : 'dashed'}"></div><div class="ci"><div class="ptitle">${title}</div>${body}</div></div>`;
-const btn = (act: string, label: string, c: string, arg?: number, disabled = false) =>
-  `<button class="btn chalkbtn small" style="--c:${c}" data-act="${act}" ${arg !== undefined ? `data-arg="${arg}"` : ''} ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
-const short$ = (have: bigint, need: bigint) => (have >= need ? '' : `<p class="warn">You have ${usd(have)}: deposit ${usd(need - have)} more to do this.</p>`);
 
 function playersHtml() {
-  const list = [...st.players].filter(x => !x.p.out || same(x.addr, account)).sort((a, b) => (b.p.balance > a.p.balance ? 1 : -1)).slice(0, 8);
+  const list = [...st.players].filter(x => !x.p.out || same(x.addr, account)).sort((a, b) => (b.p.balance > a.p.balance ? 1 : -1)).slice(0, 10);
   if (!list.length) return '';
-  return `<div class="card" style="--c:${CH}"><div class="cb dashed"></div><div class="ci"><div class="ptitle">players (${st.players.length})</div>
-    ${list.map(x => `<div class="prow">${pawn(x.addr)}<span>${nameOf(x.addr)}</span><span class="dim">${x.p.tilesOwned} tiles</span><span>${usd(x.p.balance)}</span></div>`).join('')}</div></div>`;
+  return `<div class="card" style="--c:${CH}"><div class="cb dashed"></div><div class="ci"><div class="ptitle">players <span class="dim">· hover to see their tiles</span></div>
+    ${list.map(x => `<div class="prow ${same(x.addr, account) ? 'me' : ''}" data-pl="${x.addr}"><i class="dot" style="--pc:${colorOf(x.addr)}">${esc(labelOf(x.addr))}</i><span class="pn">${esc(nameOf(x.addr))}</span><span class="dim">${x.p.tilesOwned} tiles</span><span>${usd(x.p.balance)}</span></div>`).join('')}</div></div>`;
 }
 
 function evText(e: Ev): string | null {
-  const a = e.args, n = (x: string) => `<b>${nameOf(x)}</b>`;
+  const a = e.args, n = (x: string) => `<b style="color:${colorOf(x)}">${esc(nameOf(x))}</b>`;
   switch (e.eventName) {
     case 'Rolled': return `${n(a.player)} rolled ${a.d1}+${a.d2} → ${tileName(Number(a.to))}`;
     case 'Bought': return `${n(a.player)} bought ${tileName(Number(a.tile))} for ${usd(a.price)}`;
     case 'RentPaid': return `${n(a.player)} paid ${usd(a.amount)} rent to ${n(a.owner)}`;
-    case 'TakenOver': return `${n(a.player)} took over ${tileName(Number(a.tile))} from ${n(a.previousOwner)} for ${usd(a.paid)}`;
+    case 'TakenOver': return `${n(a.player)} took over ${tileName(Number(a.tile))} from ${n(a.previousOwner)}`;
     case 'CardDrawn': return `${n(a.player)} drew <i>${CARDS[Number(a.card)].t}</i>`;
-    case 'WheelSpun': return `${n(a.player)} spun the wheel: ${Number(a.amount) === 0 ? '$0' : (Number(a.amount) > 0 ? '+' : '') + usd(Number(a.amount) / 1e6)}`;
+    case 'WheelSpun': return `${n(a.player)} spun ${Number(a.amount) === 0 ? '$0' : (Number(a.amount) > 0 ? '+' : '') + usd(Number(a.amount) / 1e6)}`;
     case 'Flew': return `${n(a.player)} flew to ${tileName(Number(a.to))}`;
     case 'TileHandedOver': return `${n(a.player)} handed ${tileName(Number(a.tile))} to ${n(a.owner)}`;
     case 'TileSoldToBank': return `${n(a.player)} sold ${tileName(Number(a.tile))} to the bank`;
     case 'Busted': return `${n(a.player)} is out of money`;
     case 'Deposited': return `${n(a.player)} deposited ${usd(a.amount)}`;
+    case 'NameSet': return `${short(a.player)} is now <b>${esc(a.name)}</b>`;
     case 'SeasonReset': return `New season ${a.season}: every tile is free again`;
   }
   return null;
 }
 
 function feedHtml() {
-  const items = st.events.map(e => evText(e)).filter(Boolean).slice(-9).reverse();
+  const items = st.events.map(e => evText(e)).filter(Boolean).slice(-10).reverse();
   return `<div class="card" style="--c:${CH}"><div class="cb dashed"></div><div class="ci"><div class="ptitle">live board</div>
     ${items.length ? items.map(t => `<div class="ev">${t}</div>`).join('') : '<div class="ev dim">nothing yet. be the first to roll!</div>'}</div></div>`;
 }
 
-function draw() {
-  const el = $('stage');
-  el.style.background = BOARD_BG;
-  el.innerHTML = `<div class="board">${Array.from({ length: 32 }, (_, i) => {
-    const [r, c] = rc(i);
-    return `<button class="tile" data-i="${i}" aria-label="${tileName(i)}" style="grid-row:${r};grid-column:${c}">${tileHtml(i)}<div class="pawns">${pawnsAt(i)}</div></button>`;
-  }).join('')}<div style="grid-row:2/9;grid-column:2/9;padding:10px">${centerHtml()}</div></div>
-  <div class="side">${actionHtml()}${cardHtml()}${playersHtml()}${feedHtml()}</div>`;
-  el.querySelectorAll<HTMLElement>('.tile').forEach(b => (b.onclick = () => { st.sel = +b.dataset.i!; draw(); }));
-  el.querySelectorAll<HTMLElement>('[data-act]').forEach(b => (b.onclick = () => act(b.dataset.act!, b.dataset.arg ? +b.dataset.arg : undefined)));
-  $('roll').onclick = () => act('roll');
-  tick();
-  drawHeader();
-}
-
 function drawHeader() {
   const h = $('wallet');
-  h.innerHTML = account
-    ? `<span class="net">${CHAIN.name}</span><span class="addr" title="${account}">${short(account)}</span><button class="hbtn" id="disc">disconnect</button>`
-    : `<span class="net">${CHAIN.name}</span><button class="hbtn" id="conn">connect wallet</button>`;
-  const c = document.getElementById('conn'); if (c) c.onclick = () => act('connect');
-  const d = document.getElementById('disc'); if (d) d.onclick = () => { disconnect(); st.me = null; st.w = null; draw(); };
+  if (!account) {
+    h.innerHTML = `${soundBtns()}<span class="net">${CHAIN.name}</span><button class="hbtn" data-h="connect">connect wallet</button>`;
+  } else {
+    const me = st.me;
+    const q = session
+      ? `<button class="chip on" data-h="quick" title="Moves are signed by a key in this browser, no wallet pop-ups">⚡ Quick Play · ${fmtLeft(session.expiry - now())}${CHAIN_ID !== 31337 && st.sessionGas < 50_000_000_000_000n ? ' · low gas' : ''}</button>`
+      : `<button class="chip" data-h="quick">⚡ turn on Quick Play</button>`;
+    h.innerHTML = `${soundBtns()}${q}
+      <span class="tbl">table <b>${me ? usd(me.balance) : '$0.00'}</b></span>
+      <button class="hbtn" data-h="deposit">+ deposit</button>
+      ${me?.joined ? '<button class="hbtn ghost" data-h="withdraw">withdraw</button>' : ''}
+      <button class="hbtn green" data-h="faucet" title="Free test USDC straight onto your table (once an hour)">+$100 test</button>
+      <span class="addr" title="${account}">${esc(st.names.get(account.toLowerCase()) || short(account))}</span>
+      <button class="hbtn ghost" data-h="disconnect" title="disconnect">⏏</button>`;
+  }
+  h.querySelectorAll<HTMLElement>('[data-h]').forEach(b => (b.onclick = () => headerAct(b.dataset.h!)));
+}
+const NOTE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>';
+const SPEAKER = (on: boolean) => `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z"/>${on ? '<path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>' : '<path d="M17 9l5 6M22 9l-5 6"/>'}</svg>`;
+const soundBtns = () =>
+  `<button class="sbtn ${prefs.music ? 'on' : ''}" data-h="music" title="Background music ${prefs.music ? 'on' : 'off'}" aria-label="Background music" aria-pressed="${prefs.music}">${NOTE}</button><button class="sbtn ${prefs.sfx ? 'on' : ''}" data-h="sfx" title="Sound effects ${prefs.sfx ? 'on' : 'off'}" aria-label="Sound effects" aria-pressed="${prefs.sfx}">${SPEAKER(prefs.sfx)}</button>`;
+
+async function headerAct(h: string) {
+  unlock();
+  if (h !== 'music' && h !== 'sfx') sfx.click();
+  if (h === 'music') { setMusic(!prefs.music); drawHeader(); return; }
+  if (h === 'sfx') { setSfx(!prefs.sfx); drawHeader(); return; }
+  if (h === 'disconnect') { disconnect(); st.me = null; st.w = null; draw(); return; }
+  if (h === 'quick') { if (!session) await quickPlayModal(true); else await quickInfoModal(); return; }
+  await act(h);
 }
 
-/** Cheap per-second updates (no full redraw). */
+/** Cheap per-second updates. */
 function tick() {
   const r = document.getElementById('roll') as HTMLButtonElement | null;
   if (r) {
     const me = st.me;
-    let label = 'ROLL', dis = st.busy || !account || !me?.joined || !!me?.out;
-    if (me && (me.pending === PENDING.RentDebt || me.pending === PENDING.BankDebt)) { dis = true; label = 'SETTLE FIRST'; }
-    else if (me && !me.bonusRoll && me.joined) {
-      const left = me.lastRoll + st.g.cooldown - Math.floor(Date.now() / 1000);
+    let label = 'ROLL', dis = st.busy || st.modalOpen;
+    if (!account) label = 'CONNECT';
+    else if (!me?.joined || me.out) label = 'JOIN';
+    else if (me.pending === PENDING.RentDebt || me.pending === PENDING.BankDebt) label = 'PAY BILL';
+    else if (me.pending === PENDING.Buy || me.pending === PENDING.Takeover || me.pending === PENDING.Fly) label = 'DECIDE';
+    else if (me.bonusRoll) label = 'ROLL AGAIN';
+    else {
+      const left = me.lastRoll + st.g.cooldown - now();
       if (left > 0) { dis = true; label = `WAIT ${left}s`; }
     }
-    if (me?.bonusRoll) label = 'ROLL AGAIN';
-    if (st.busy) label = '…';
+    if (st.busy) label = st.status.startsWith('roll') ? 'ROLLING…' : '…';
     r.disabled = dis;
     r.textContent = label;
   }
   const rs = document.getElementById('reset');
-  if (rs) rs.textContent = fmtLeft(st.g.seasonEnd - Math.floor(Date.now() / 1000));
+  if (rs) rs.textContent = fmtLeft(st.g.seasonEnd - now());
 }
 setInterval(tick, 1000);
 
 function setStatus(s: string) {
   st.status = s;
   const el = document.getElementById('status');
-  if (el) el.textContent = s;
+  if (el) el.innerHTML = esc(s);
 }
 
-// ------------------------------------------------------------------ modal
-function modal(inner: string, color = CH): Promise<string> {
+// ------------------------------------------------------------------ 3D chalk dice
+const FACE: Record<number, number[]> = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
+const ORIENT: Record<number, [number, number]> = { 1: [0, 0], 2: [0, -90], 3: [-90, 0], 4: [90, 0], 5: [0, 90], 6: [0, 180] };
+function dieHtml(n: number) {
+  const face = (v: number) => `<div class="face f${v}"><div class="fb"></div><div class="pips">${[...Array(9)].map((_, q) => `<div>${FACE[v].includes(q) ? '<i></i>' : ''}</div>`).join('')}</div></div>`;
+  return `<div class="die3d" id="die${n}"><div class="cube">${[1, 2, 3, 4, 5, 6].map(face).join('')}</div><div class="dshadow"></div></div>`;
+}
+let rattleTimer: number | undefined;
+function startDice() {
+  for (const n of [0, 1]) {
+    const d = $(`die${n}`), cube = d.querySelector<HTMLElement>('.cube')!;
+    cube.style.transition = 'none';
+    cube.style.transform = '';
+    cube.classList.add('rolling');
+    cube.style.animationDuration = n ? '.42s' : '.5s';
+    d.classList.remove('land');
+    d.classList.add('shake');
+  }
+  sfx.rattle();
+  clearInterval(rattleTimer);
+  rattleTimer = window.setInterval(() => sfx.rattle(), 210);
+}
+function setDice(v: [number, number], animate: boolean) {
+  clearInterval(rattleTimer);
+  for (const n of [0, 1]) {
+    const d = $(`die${n}`), cube = d.querySelector<HTMLElement>('.cube')!;
+    const [rx, ry] = ORIENT[v[n]];
+    cube.classList.remove('rolling');
+    d.classList.remove('shake');
+    if (!animate) { cube.style.transition = 'none'; cube.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`; continue; }
+    cube.style.transition = 'none';
+    cube.style.transform = `rotateX(${n ? 40 : -30}deg) rotateY(${n ? -50 : 35}deg)`;
+    void cube.offsetWidth;
+    cube.style.transition = `transform ${n ? 1.05 : 0.95}s cubic-bezier(.12,.85,.3,1.08)`;
+    cube.style.transform = `rotateX(${rx + 720 * (n ? 1 : -1)}deg) rotateY(${ry + 720}deg)`;
+    d.classList.remove('land');
+    void d.offsetWidth;
+    d.classList.add('land');
+  }
+  if (animate) setTimeout(() => { sfx.diceLand(); chalkDust(); }, 520);
+}
+function chalkDust() {
+  const box = $('dice');
+  for (let i = 0; i < 18; i++) {
+    const s = document.createElement('span');
+    s.className = 'dust';
+    const a = Math.random() * Math.PI * 2, r = 40 + Math.random() * 70;
+    s.style.setProperty('--dx', `${Math.cos(a) * r}px`);
+    s.style.setProperty('--dy', `${Math.sin(a) * r * 0.6 + 10}px`);
+    s.style.left = `${50 + (Math.random() - 0.5) * 60}%`;
+    s.style.width = s.style.height = `${3 + Math.random() * 5}px`;
+    box.appendChild(s);
+    setTimeout(() => s.remove(), 900);
+  }
+}
+
+// ------------------------------------------------------------------ modal / toasts
+function modal(inner: string, color = CH, locked = false): Promise<string> {
   return new Promise(res => {
     const m = $('modal');
+    st.modalOpen = true; tick();
     m.innerHTML = `<div class="mbox" style="--c:${color}"><div class="cb"></div><div class="ci">${inner}</div></div>`;
     m.classList.add('on');
-    const done = (v: string) => { m.classList.remove('on'); m.innerHTML = ''; res(v); };
-    m.querySelectorAll<HTMLElement>('[data-m]').forEach(b => (b.onclick = () => done(b.dataset.m!)));
-    m.onclick = e => { if (e.target === m && !m.querySelector('[data-lock]')) done('close'); };
+    const done = (v: string) => { m.classList.remove('on'); m.innerHTML = ''; st.modalOpen = false; tick(); res(v); };
+    m.querySelectorAll<HTMLElement>('[data-m]').forEach(b => (b.onclick = () => { sfx.click(); done(b.dataset.m!); }));
+    m.onclick = e => { if (e.target === m && !locked) done('close'); };
     (m.querySelector('input') as HTMLInputElement | null)?.focus();
   });
 }
-const mbtn = (v: string, label: string, c: string) => `<button class="btn chalkbtn small" style="--c:${c}" data-m="${v}">${esc(label)}</button>`;
+const mbtn = (v: string, label: string, c: string, disabled = false) => `<button class="btn chalkbtn small" style="--c:${c}" data-m="${v}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
+
+function toast(html: string, color = '#FFF07A') {
+  const t = document.createElement('div');
+  t.className = 'toast';
+  t.style.setProperty('--c', color);
+  t.innerHTML = html;
+  $('toasts').appendChild(t);
+  setTimeout(() => t.classList.add('out'), 4200);
+  setTimeout(() => t.remove(), 4800);
+}
 
 async function cardModal(card: number, value: bigint) {
   const c = CARDS[card];
   const v = card === 5 || card === 6 ? String(value) : usd(value);
   const good = [0, 2, 5, 7].includes(card);
-  await modal(`<div class="rtitle">RUMOR</div><div class="cbig" style="text-align:center">${c.t}</div><p class="big">${c.d(v)}</p><div class="btns center">${mbtn('ok', 'ok', good ? '#B8F09E' : '#FF9E9E')}</div>`, good ? '#B8F09E' : '#FF9E9E');
+  sfx.card();
+  setTimeout(() => (good ? sfx.good() : card === 4 ? sfx.bell() : sfx.bad()), 250);
+  await modal(`<div class="flip"><div class="rtitle">RUMOR</div><div class="cbig" style="text-align:center">${c.t}</div><p class="big">${c.d(v)}</p><div class="btns center">${mbtn('ok', 'ok', good ? '#B8F09E' : '#FF9E9E')}</div></div>`, good ? '#B8F09E' : '#FF9E9E');
 }
 
 async function wheelModal(slot: number) {
@@ -303,73 +419,16 @@ async function wheelModal(slot: number) {
   const p = modal(`<div class="rtitle">MARKET WHEEL</div>
     <div class="wheelwrap"><svg viewBox="0 0 200 200" width="300" height="300"><g id="wh" style="transform-origin:100px 100px;transition:transform 3.2s cubic-bezier(.17,.67,.2,1)">${WHEEL.map((_, k) => `<path d="${path(k)}" fill="${cols[k]}" stroke="#26352D" stroke-width="2"/>${lab(k)}`).join('')}</g><circle cx="100" cy="100" r="9" fill="#26352D" stroke="${CH}" stroke-width="3"/><path d="M100 4 l-9 -2 9 18 9 -18z" fill="${CH}"/></svg></div>
     <p class="big" id="wres" style="opacity:0">${v === 0 ? 'Nothing this time.' : v > 0 ? `The bank pays you ${usd(v)}!` : `You pay the bank ${usd(-v)}.`}</p>
-    <div class="btns center" id="wok" style="visibility:hidden">${mbtn('ok', 'ok', v >= 0 ? '#B8F09E' : '#FF9E9E')}</div><i data-lock></i>`);
+    <div class="btns center" id="wok" style="visibility:hidden">${mbtn('ok', 'ok', v >= 0 ? '#B8F09E' : '#FF9E9E')}</div>`, CH, true);
   await sleep(60);
   const g = document.getElementById('wh');
   if (g) g.style.transform = `rotate(${final}deg)`;
+  wheelTicks(3100);
   await sleep(3300);
+  if (v > 0) sfx.good(); else if (v < 0) sfx.bad(); else sfx.click();
   const r = document.getElementById('wres'); if (r) r.style.opacity = '1';
   const o = document.getElementById('wok'); if (o) o.style.visibility = 'visible';
   await p;
-}
-
-// ------------------------------------------------------------------ actions
-async function act(a: string, arg?: number) {
-  if (st.busy) return;
-  try {
-    if (a === 'connect') {
-      if (wallets.length > 1) {
-        const pick = await modal(`<div class="ptitle">Choose a wallet</div><div class="btns col">${wallets.map((w, i) => `<button class="btn chalkbtn small" style="--c:#FFF07A" data-m="${i}"><img src="${w.info.icon}" alt="" width="20" height="20" style="vertical-align:middle;margin-right:8px">${esc(w.info.name)}</button>`).join('')}</div>`);
-        if (pick === 'close') return;
-        await connect(wallets[+pick].provider);
-      } else await connect();
-      await refresh(true);
-      return;
-    }
-    st.busy = true; tick();
-    switch (a) {
-      case 'roll': await doRoll(); break;
-      case 'buy': setStatus('buying…'); await run(tx.buy()); setStatus(`You own ${tileName(st.me!.pendingTile)}!`); break;
-      case 'takeover': setStatus('taking over…'); await run(tx.takeover()); setStatus(`${tileName(st.me!.pendingTile)} is yours now.`); break;
-      case 'pass': await run(tx.pass()); setStatus(''); break;
-      case 'fly': {
-        setStatus(`flying to ${tileName(st.sel)}…`);
-        const r = await tx.fly(st.sel);
-        await playLogs(r.logs);
-        break;
-      }
-      case 'settleRent': await run(tx.settleRent(arg!)); setStatus(`You handed over ${tileName(arg!)}.`); break;
-      case 'settleBank': await run(tx.settleBank(arg!)); setStatus(`You sold ${tileName(arg!)} to the bank.`); break;
-      case 'settleNone': await run(tx.settleNoTiles()); break;
-      case 'payDebt': await run(tx.payDebt()); setStatus('Bill paid.'); break;
-      case 'faucet': {
-        const left = (st.w?.lastClaim ?? 0) + 3600 - Math.floor(Date.now() / 1000);
-        if (st.w?.lastClaim && left > 0) { setStatus(`Faucet again in ${fmtLeft(left)}.`); break; }
-        setStatus('getting test USDC…'); await run(tx.faucet()); setStatus('+$100 test USDC in your wallet.'); break;
-      }
-      case 'deposit': {
-        st.busy = false;
-        const v = await askAmount('Deposit to the table', Math.min(20, Number(st.w?.usdc ?? 0n) / 1e6), st.w?.usdc);
-        st.busy = true;
-        if (!v) break;
-        const amt = parseUnits(String(v), 6);
-        if ((st.w?.allowance ?? 0n) < amt) { setStatus('approve test USDC in your wallet…'); await tx.approve(parseUnits('1000000', 6)); }
-        setStatus('depositing…'); await run(tx.deposit(amt)); setStatus(`Deposited ${usd(amt)}. Roll!`); break;
-      }
-      case 'withdraw': {
-        st.busy = false;
-        const v = await askAmount('Withdraw to your wallet', Number(st.me?.balance ?? 0n) / 1e6, st.me?.balance);
-        st.busy = true;
-        if (!v) break;
-        setStatus('withdrawing…'); await run(tx.withdraw(parseUnits(String(v), 6))); setStatus('Sent to your wallet.'); break;
-      }
-    }
-  } catch (e) {
-    setStatus(errText(e));
-  } finally {
-    st.busy = false;
-    await refresh(true).catch(() => {});
-  }
 }
 
 async function askAmount(title: string, def: number, max?: bigint): Promise<number | null> {
@@ -386,31 +445,246 @@ async function askAmount(title: string, def: number, max?: bigint): Promise<numb
   return Math.floor(val * 1e6) / 1e6;
 }
 
-async function run(p: Promise<{ logs: any[] }>) {
-  const r = await p;
-  return r;
+// ------------------------------------------------------------------ decisions (centre pop-ups)
+function tileHeader(i: number) {
+  const k = companyIndex(i), g = Math.floor(k / 3), c = COLS[g];
+  return `<div class="chead" style="justify-content:center">${icon(GROUP_ICON[g], c, 54, 2.4)}<div><div class="cbig">${COMPANIES[k][0]}</div><div class="dim" style="font-size:18px">${esc(COMPANIES[k][1])} · ${GROUPS[g]}</div></div></div>
+    <div class="mrows">${infoRows(i).map(r => `<div class="row"><span>${r[0]}</span><span>${esc(r[1])}</span></div>`).join('')}</div>`;
+}
+const need = (have: bigint, cost: bigint) => (have >= cost ? '' : `<p class="warn">You have ${usd(have)} on the table. Deposit ${usd(cost - have)} more to do this.</p>`);
+
+/** Shows the right pop-up for whatever the player has to decide. */
+async function maybeDecide(force = false) {
+  const me = st.me;
+  if (!me || !account || st.busy || st.modalOpen) return;
+  const sig = `${me.pending}:${me.pendingTile}:${me.balance}:${me.debt}`;
+  if (me.pending === PENDING.None) { st.decideSig = ''; return; }
+  if (!force && sig === st.decideSig) return;
+  st.decideSig = sig;
+  const i = me.pendingTile, t = st.board[i];
+  let choice = 'close';
+  if (me.pending === PENDING.Buy) {
+    const cost = t.price;
+    choice = await modal(`<div class="rtitle">NOBODY OWNS THIS TILE</div>${tileHeader(i)}
+      <p class="big">Buy it for ${usd(cost)}. That money buys ${COMPANIES[companyIndex(i)][0]} stock, held in your tile.</p>${need(me.balance, cost)}
+      <div class="btns center">${me.balance >= cost ? mbtn('buy', `buy · ${usd(cost)}`, '#B8F09E') : mbtn('deposit', 'deposit more', '#FFF07A')}${mbtn('pass', 'skip', CH)}</div>`, COLS[Math.floor(companyIndex(i) / 3)]);
+  } else if (me.pending === PENDING.Takeover) {
+    const cost = (t.price * 12n) / 10n;
+    choice = await modal(`<div class="rtitle">YOU PAID RENT TO ${esc(nameOf(t.owner).toUpperCase())}</div>${tileHeader(i)}
+      <p class="big">Take it over for ${usd(cost)}? ${esc(nameOf(t.owner))} gets ${usd((t.price * 11n) / 10n)} and the tile becomes yours.</p>${need(me.balance, cost)}
+      <div class="btns center">${me.balance >= cost ? mbtn('takeover', `take over · ${usd(cost)}`, '#FF9E9E') : mbtn('deposit', 'deposit more', '#FFF07A')}${mbtn('pass', 'skip', CH)}</div>`, '#FF9E9E');
+  } else if (me.pending === PENDING.Fly) {
+    if (st.flyPick && !force) return;
+    choice = await modal(`<div class="rtitle">FLY ANYWHERE</div><div class="chead" style="justify-content:center">${icon('fly', CH, 60, 2.4)}</div>
+      <p class="big">Pay $0.25 and fly to any company tile, or stay here for free.</p>${need(me.balance, 250_000n)}
+      <div class="btns center">${me.balance >= 250_000n ? mbtn('pick', 'pick a tile', '#A3CCFF') : mbtn('deposit', 'deposit more', '#FFF07A')}${mbtn('pass', 'stay', CH)}</div>`, '#A3CCFF');
+    if (choice === 'pick') { st.flyPick = true; setStatus('Click any company tile to fly there.'); draw(); return; }
+  } else if (me.pending === PENDING.RentDebt || me.pending === PENDING.BankDebt) {
+    const rent = me.pending === PENDING.RentDebt;
+    const mine = st.board.map((x, k) => [x, k] as const).filter(([x]) => same(x.owner, account));
+    choice = await modal(`<div class="rtitle">${rent ? 'RENT DUE' : 'BILL DUE'}</div>
+      <p class="big">${rent ? `You owe ${esc(nameOf(me.creditor))} ${usd(me.debt)} rent` : `You owe the bank ${usd(me.debt)}`}, but you only have ${usd(me.balance)}.</p>
+      <div class="btns center">${me.balance >= me.debt ? mbtn('payDebt', `pay ${usd(me.debt)}`, '#B8F09E') : mbtn('deposit', 'deposit more', '#FFF07A')}</div>
+      ${mine.length ? `<p class="dim" style="text-align:center">${rent ? `or give ${esc(nameOf(me.creditor))} one of your tiles:` : 'or sell one of your tiles to the bank (it becomes free for anyone):'}</p>
+        <div class="btns center">${mine.map(([x, k]) => mbtn(`settle:${k}`, `${tileName(k)} · ${usd(x.price)}`, '#FFC48C')).join('')}</div>`
+        : me.balance < me.debt ? `<div class="btns center">${mbtn('settleNone', 'pay what I have and sit out', '#FF9E9E')}</div>` : ''}`, '#FFC48C', true);
+  }
+  if (choice === 'close') { setStatus(decideHint()); return; }
+  if (choice.startsWith('settle:')) await act(me.pending === PENDING.RentDebt ? 'settleRent' : 'settleBank', +choice.split(':')[1]);
+  else await act(choice);
+}
+function decideHint() {
+  const me = st.me;
+  if (!me) return '';
+  if (me.pending === PENDING.Buy) return `${tileName(me.pendingTile)} is free. Press DECIDE to buy or skip.`;
+  if (me.pending === PENDING.Takeover) return 'Press DECIDE to take over or skip.';
+  if (me.pending === PENDING.Fly) return 'Fly Anywhere: press DECIDE.';
+  return '';
+}
+
+async function tileClick(i: number) {
+  sfx.chalk();
+  st.sel = i;
+  drawTiles(); drawSide();
+  if (st.flyPick && st.me?.pending === PENDING.Fly) {
+    if (!isCompany(i)) { setStatus('Only company tiles. Pick another.'); return; }
+    const c = await modal(`<div class="rtitle">FLY HERE?</div>${tileHeader(i)}<div class="btns center">${mbtn('fly', `fly to ${tileName(i)} · $0.25`, '#A3CCFF')}${mbtn('again', 'pick another', CH)}${mbtn('pass', 'stay', CH)}</div>`, '#A3CCFF');
+    if (c === 'fly') await act('fly', i);
+    else if (c === 'pass') await act('pass');
+  }
+}
+
+// ------------------------------------------------------------------ onboarding + quick play
+async function onboard() {
+  const c = await modal(`<div class="rtitle">WELCOME TO</div><div class="title" style="font-size:54px;text-align:center">StocksOver</div>
+    <p class="big">One shared board. Every company square holds real (test) stock. Buy tiles, collect rent, take them over.</p>
+    <p class="big">Grab <b>$100 of free test money</b> to start. It goes straight onto your table.</p>
+    <div class="btns center">${mbtn('faucet', 'get $100 & join', '#B8F09E')}${mbtn('deposit', 'deposit my own', CH)}</div>`, '#B8F09E');
+  if (c === 'faucet' || c === 'deposit') await act(c);
+}
+
+async function quickPlayModal(fromChip = false): Promise<boolean> {
+  const cur = st.names.get(account!.toLowerCase()) ?? '';
+  const p = modal(`<div class="rtitle">⚡ QUICK PLAY</div>
+    <p class="big">Sign <b>once</b> and every roll, buy and takeover happens instantly for 24 hours, with no wallet pop-ups.</p>
+    <p class="dim" style="text-align:center">A small game key is kept in this browser. It can play moves for you but can never withdraw your money.${CHAIN_ID !== 31337 ? ' It also takes 0.0005 test ETH for gas.' : ''}</p>
+    <div class="namefield"><label for="pname">your name on the board</label><input id="pname" maxlength="20" placeholder="e.g. chalkqueen" value="${esc(cur)}"></div>
+    <div class="btns center">${mbtn('on', 'turn on quick play', '#FFF07A')}${mbtn('no', fromChip ? 'cancel' : 'no, sign each move', CH)}</div>`, '#FFF07A');
+  let name = cur;
+  const inp = document.getElementById('pname') as HTMLInputElement | null;
+  if (inp) inp.oninput = () => { name = inp.value.trim(); };
+  const c = await p;
+  if (c !== 'on') { if (!fromChip && c === 'no') sessionStorage.setItem('so.noquick', '1'); return false; }
+  try {
+    st.busy = true; tick(); setStatus('Confirm Quick Play in your wallet…');
+    await startSession(name);
+    if (name) st.names.set(account!.toLowerCase(), name);
+    sfx.good(); toast('⚡ Quick Play is on. No more wallet pop-ups!');
+    setStatus('Quick Play is on. Roll away!');
+    return true;
+  } catch (e) { setStatus(errText(e)); sfx.bad(); return false; }
+  finally { st.busy = false; await refresh(true).catch(() => {}); }
+}
+
+async function quickInfoModal() {
+  let name = st.names.get(account!.toLowerCase()) ?? '';
+  const p = modal(`<div class="rtitle">⚡ QUICK PLAY IS ON</div><p class="big">Moves are signed by this browser's game key for another ${fmtLeft(session!.expiry - now())}.</p>
+    ${CHAIN_ID !== 31337 ? `<p class="dim" style="text-align:center">gas left on the key: ${(Number(st.sessionGas) / 1e18).toFixed(5)} ETH</p>` : ''}
+    <div class="namefield"><label for="pname">your name on the board</label><input id="pname" maxlength="20" value="${esc(name)}"></div>
+    <div class="btns center">${mbtn('name', 'save name', '#FFF07A')}${mbtn('renew', 'renew 24h + gas', '#B8F09E')}${mbtn('close', 'close', CH)}</div>`, '#FFF07A');
+  const inp = document.getElementById('pname') as HTMLInputElement | null;
+  if (inp) inp.oninput = () => { name = inp.value.trim(); };
+  const c = await p;
+  if (c === 'name' && name) await act('setName', undefined, name);
+  if (c === 'renew') {
+    try { st.busy = true; await startSession(name); toast('⚡ Quick Play renewed'); }
+    catch (e) { setStatus(errText(e)); } finally { st.busy = false; await refresh(true); }
+  }
+}
+
+// ------------------------------------------------------------------ actions
+async function act(a: string, arg?: number, text?: string) {
+  unlock();
+  if (st.busy) return;
+  try {
+    if (a === 'connect') { await doConnect(); return; }
+    if (a === 'roll') {
+      if (!account) { await doConnect(); return; }
+      const me = st.me;
+      if (!me?.joined || me.out) { await onboard(); return; }
+      if (me.pending !== PENDING.None) { await maybeDecide(true); return; }
+      if (!session && !sessionStorage.getItem('so.noquick')) {
+        const on = await quickPlayModal();
+        if (!on && !sessionStorage.getItem('so.noquick')) return; // closed the pop-up: don't roll
+      }
+    }
+    st.busy = true; tick();
+    switch (a) {
+      case 'roll': await doRoll(); break;
+      case 'buy': {
+        const i = st.me!.pendingTile;
+        setStatus('buying…'); await tx.buy();
+        sfx.buy(); toast(`You own <b>${tileName(i)}</b>! Everyone who lands there pays you rent.`, '#B8F09E');
+        setStatus(`You own ${tileName(i)}!`); break;
+      }
+      case 'takeover': {
+        const i = st.me!.pendingTile;
+        setStatus('taking over…'); await tx.takeover();
+        sfx.takeover(); toast(`<b>${tileName(i)}</b> is yours now!`, '#FF9E9E');
+        setStatus(`${tileName(i)} is yours now.`); break;
+      }
+      case 'pass': st.flyPick = false; await tx.pass(); setStatus(''); break;
+      case 'fly': {
+        st.flyPick = false;
+        setStatus(`flying to ${tileName(arg!)}…`);
+        const r = await tx.fly(arg!);
+        sfx.whoosh();
+        await playLogs(r.logs);
+        break;
+      }
+      case 'settleRent': await tx.settleRent(arg!); sfx.pay(); setStatus(`You handed over ${tileName(arg!)}.`); break;
+      case 'settleBank': await tx.settleBank(arg!); sfx.pay(); setStatus(`You sold ${tileName(arg!)} to the bank.`); break;
+      case 'settleNone': await tx.settleNoTiles(); sfx.bust(); break;
+      case 'payDebt': await tx.payDebt(); sfx.pay(); setStatus('Bill paid.'); break;
+      case 'setName': if (text) { await tx.setName(text); st.names.set(account!.toLowerCase(), text); } break;
+      case 'faucet': {
+        if (!account) { st.busy = false; await doConnect(); return; }
+        const left = (st.w?.lastClaim ?? 0) + 3600 - now();
+        if (st.w?.lastClaim && left > 0) { setStatus(`Free money again in ${fmtLeft(left)}.`); toast(`Faucet again in ${fmtLeft(left)}`, CH); break; }
+        setStatus('getting $100 test USDC…'); await tx.faucet();
+        sfx.coin(); setTimeout(() => sfx.coin(), 150);
+        toast('+$100 on your table!', '#B8F09E'); setStatus('+$100 on your table. Roll!'); break;
+      }
+      case 'deposit': {
+        if (!account) { st.busy = false; await doConnect(); return; }
+        st.busy = false;
+        if ((st.w?.usdc ?? 0n) === 0n) {
+          const c = await modal(`<div class="ptitle">No test USDC in your wallet</div><p class="big">Get $100 of free test money straight onto your table instead?</p><div class="btns center">${mbtn('faucet', 'get $100', '#B8F09E')}${mbtn('close', 'cancel', CH)}</div>`);
+          if (c === 'faucet') await act('faucet');
+          return;
+        }
+        const v = await askAmount('Deposit to the table', Math.min(20, Number(st.w?.usdc ?? 0n) / 1e6), st.w?.usdc);
+        st.busy = true;
+        if (!v) break;
+        const amt = parseUnits(String(v), 6);
+        if ((st.w?.allowance ?? 0n) < amt) { setStatus('approve test USDC in your wallet…'); await tx.approve(parseUnits('1000000', 6)); }
+        setStatus('depositing…'); await tx.deposit(amt);
+        sfx.coin(); toast(`Deposited ${usd(amt)}`, '#B8F09E'); setStatus(`Deposited ${usd(amt)}.`); break;
+      }
+      case 'withdraw': {
+        st.busy = false;
+        const v = await askAmount('Withdraw to your wallet', Number(st.me?.balance ?? 0n) / 1e6, st.me?.balance);
+        st.busy = true;
+        if (!v) break;
+        setStatus('withdrawing…'); await tx.withdraw(parseUnits(String(v), 6)); sfx.pay(); setStatus('Sent to your wallet.'); break;
+      }
+    }
+  } catch (e) {
+    clearInterval(rattleTimer);
+    setDice(st.dice, false);
+    setStatus(errText(e));
+    sfx.bad();
+  } finally {
+    st.busy = false;
+    await refresh(true).catch(() => {});
+    maybeDecide();
+  }
+}
+
+async function doConnect() {
+  if (wallets.length > 1) {
+    const pick = await modal(`<div class="ptitle">Choose a wallet</div><div class="btns col">${wallets.map((w, i) => `<button class="btn chalkbtn small" style="--c:#FFF07A" data-m="${i}">${w.info.icon ? `<img src="${w.info.icon}" alt="" width="20" height="20" style="vertical-align:middle;margin-right:8px">` : ''}${esc(w.info.name)}</button>`).join('')}</div>`);
+    if (pick === 'close') return;
+    await connect(wallets[+pick].provider);
+  } else await connect();
+  await loadSession().catch(() => null);
+  await refresh(true);
+  sfx.good();
+  if (!st.me?.joined) await onboard();
+  else maybeDecide();
 }
 
 async function doRoll() {
   setStatus('rolling…');
-  // dice wobble while the transaction confirms
-  const spin = setInterval(() => { st.dice = [1 + Math.floor(Math.random() * 6), 1 + Math.floor(Math.random() * 6)]; const d = document.querySelector('.dice'); if (d) d.innerHTML = dieHtml(st.dice[0], 0) + dieHtml(st.dice[1], 1); }, 90);
-  let r;
-  try { r = await tx.roll(); } finally { clearInterval(spin); }
+  startDice();
+  const r = await tx.roll();
   await playLogs(r.logs);
 }
 
-/** Replays my transaction's events: pawn hops, Rumor card, wheel spin, rent, bust. */
+/** Replays my transaction's events: dice, pawn hops, Rumor card, wheel spin, rent, bust. */
 async function playLogs(logs: any[]) {
   const me = account!.toLowerCase();
+  logs.forEach(l => st.myTxs.add(l.transactionHash));
   const mine = logs.filter(l => same(l.args?.player, me) || l.eventName === 'SeasonReset');
   let pos = st.me?.pos ?? 0;
   for (const l of mine) {
     const a = l.args;
     switch (l.eventName) {
-      case 'SeasonReset': await modal(`<div class="rtitle">NEW SEASON</div><p class="big">It's Monday! Every tile is free again at its starting price. Owners kept their stock.</p><div class="btns center">${mbtn('ok', 'ok', '#FFF07A')}</div>`); break;
+      case 'SeasonReset': sfx.bell(); await modal(`<div class="rtitle">NEW SEASON</div><p class="big">It's Monday! Every tile is free again at its starting price. Owners kept their stock.</p><div class="btns center">${mbtn('ok', 'ok', '#FFF07A')}</div>`); break;
       case 'Rolled': {
-        st.dice = [Number(a.d1), Number(a.d2)]; draw();
+        st.dice = [Number(a.d1), Number(a.d2)];
+        setDice(st.dice, true);
+        await sleep(1050);
         setStatus(`You rolled ${a.d1} + ${a.d2}`);
         await hop(me, pos, Number(a.d1) + Number(a.d2), 1);
         pos = Number(a.to);
@@ -420,103 +694,148 @@ async function playLogs(logs: any[]) {
         const to = Number(a.to), from = Number(a.from);
         if (Number(a.reason) === 5) await hop(me, from, (to - from + 32) % 32, 1);
         else if (Number(a.reason) === 6) await hop(me, from, (from - to + 32) % 32, -1);
-        else { st.anim.set(me, to); st.sel = to; draw(); await sleep(250); }
+        else { st.anim.set(me, to); st.sel = to; drawPawns(); drawTiles(); await sleep(450); }
         pos = to;
         break;
       }
-      case 'CardDrawn': await cardModal(Number(a.card), a.value); break;
-      case 'WheelSpun': await wheelModal(Number(a.slot)); break;
-      case 'RentPaid': setStatus(`You paid ${usd(a.amount)} rent to ${nameOf(a.owner)}.`); break;
-      case 'Busted': await modal(`<div class="rtitle">OUT OF MONEY</div><p class="big">You couldn't pay, so everything you had went to ${a.to === ZERO ? 'the bank' : nameOf(a.to)}. Deposit again to keep playing.</p><div class="btns center">${mbtn('ok', 'ok', '#FF9E9E')}</div>`, '#FF9E9E'); break;
+      case 'CardDrawn': await sleep(200); await cardModal(Number(a.card), a.value); break;
+      case 'WheelSpun': await sleep(200); await wheelModal(Number(a.slot)); break;
+      case 'RentPaid': sfx.pay(); setStatus(`You paid ${usd(a.amount)} rent to ${nameOf(a.owner)}.`); toast(`You paid ${usd(a.amount)} rent to <b style="color:${colorOf(a.owner)}">${esc(nameOf(a.owner))}</b>`, '#FFC48C'); break;
+      case 'Busted': sfx.bust(); await modal(`<div class="rtitle">OUT OF MONEY</div><p class="big">You couldn't pay, so everything you had went to ${a.to === ZERO ? 'the bank' : esc(nameOf(a.to))}. Deposit again to keep playing.</p><div class="btns center">${mbtn('ok', 'ok', '#FF9E9E')}</div>`, '#FF9E9E'); break;
     }
   }
   st.sel = pos;
   await refresh(true);
   st.anim.delete(me);
+  drawPawns();
   const p = st.me;
-  if (p?.pending === PENDING.Buy) setStatus(`${tileName(p.pendingTile)} is free. Buy it?`);
-  else if (p?.pending === PENDING.Fly) setStatus('Fly Anywhere! Pick a company tile.');
-  else if (p?.pending === PENDING.RentDebt || p?.pending === PENDING.BankDebt) setStatus('You need to settle a bill.');
-  else if (p?.bonusRoll) setStatus('Double Down: roll again!');
-  draw();
+  if (p?.bonusRoll) setStatus('Double Down: roll again!');
+  else if (p?.pending === PENDING.None && !st.status.startsWith('You paid')) setStatus(`You landed on ${tileName(pos)}.`);
 }
 
-async function hop(who: string, from: number, steps: number, dir: 1 | -1) {
+async function hop(who: string, from: number, steps: number, dir: 1 | -1, quiet = false) {
   for (let s = 1; s <= steps; s++) {
     const at = (from + dir * s + 32) % 32;
     st.anim.set(who, at);
-    st.sel = at;
-    draw();
-    await sleep(150);
+    if (!quiet) { st.sel = at; drawTiles(); sfx.hop(s); }
+    drawPawns();
+    const el = document.querySelector<HTMLElement>(`[data-p="${who}"]`);
+    if (el) { el.classList.remove('hop'); void el.offsetWidth; el.classList.add('hop'); }
+    await sleep(quiet ? 130 : 190);
   }
+}
+
+// ------------------------------------------------------------------ other players: toasts + moving pawns
+const othersQueue: Ev[] = [];
+let othersRunning = false;
+async function runOthers() {
+  if (othersRunning) return;
+  othersRunning = true;
+  while (othersQueue.length) {
+    const e = othersQueue.shift()!;
+    if (st.busy) continue; // don't fight my own animation; positions refresh anyway
+    const who = String(e.args.player).toLowerCase();
+    if (e.eventName === 'Rolled') await hop(who, Number(e.args.from), (Number(e.args.to) - Number(e.args.from) + 32) % 32, 1, true);
+    else { st.anim.set(who, Number(e.args.to)); drawPawns(); await sleep(150); }
+    st.anim.delete(who);
+  }
+  othersRunning = false;
+  drawPawns();
+}
+
+function onNewEvents(evs: Ev[], initial: boolean) {
+  if (initial || !account) return;
+  for (const e of evs) {
+    if (st.myTxs.has(e.transactionHash)) continue;
+    const a = e.args;
+    if (e.eventName === 'RentPaid' && same(a.owner, account) && !same(a.player, account)) {
+      sfx.notify(); toast(`💰 <b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> paid you ${usd(a.amount)} rent on ${tileName(Number(a.tile))}`, '#B8F09E');
+    } else if (e.eventName === 'TakenOver' && same(a.previousOwner, account)) {
+      sfx.bad(); toast(`<b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> took over your ${tileName(Number(a.tile))}! You got ${usd(a.toOwner)}.`, '#FF9E9E');
+    } else if (e.eventName === 'TileHandedOver' && same(a.owner, account)) {
+      sfx.good(); toast(`<b>${esc(nameOf(a.player))}</b> couldn't pay and handed you ${tileName(Number(a.tile))}!`, '#B8F09E');
+    } else if ((e.eventName === 'Rolled' || e.eventName === 'Moved') && !same(a.player, account)) {
+      othersQueue.push(e);
+    }
+  }
+  runOthers();
 }
 
 // ------------------------------------------------------------------ data
 async function refresh(force = false) {
-  if (!DEP) { st.loaded = true; draw(); return; }
+  if (!DEP) { draw(); return; }
   if (st.busy && !force) return;
   const [board, players, g, block] = await Promise.all([readBoard(), readPlayers(), readGlobals(), pub.getBlockNumber()]);
   st.board = board; st.players = players; st.g = g;
+  const names = await readNames(players.map(p => p.addr)).catch(() => [] as string[]);
+  players.forEach((p, i) => { if (names[i]) st.names.set(p.addr.toLowerCase(), names[i]); });
   st.me = account ? players.find(x => same(x.addr, account))?.p ?? null : null;
-  if (account) st.w = await readWallet(account);
+  if (account) {
+    st.w = await readWallet(account);
+    if (session) st.sessionGas = await sessionGasLeft();
+  }
+  const initial = st.lastBlock === 0n;
   const from = st.lastBlock ? st.lastBlock + 1n : (block > 4000n ? block - 4000n : 0n);
   const start = BigInt(DEP.deployBlock) > from ? BigInt(DEP.deployBlock) : from;
   if (block >= start) {
-    const evs = await recentEvents(start).catch(() => []);
+    const evs = ((await recentEvents(start).catch(() => [])) as Ev[]).filter(e => {
+      const k = `${e.transactionHash}:${e.logIndex}`;
+      if (st.seen.has(k)) return false;
+      st.seen.add(k);
+      return true;
+    });
     st.events.push(...evs);
     st.events = st.events.slice(-60);
+    onNewEvents(evs, initial);
   }
   st.lastBlock = block;
-  const sig = JSON.stringify([board, players, g, st.w, st.events.length, account], (_, v) => (typeof v === 'bigint' ? v.toString() : v));
-  if (sig !== st.sig || force) { st.sig = sig; if (!st.busy || force) draw(); }
-  st.loaded = true;
+  if (!st.busy || force) draw();
 }
 
 // ------------------------------------------------------------------ US gate + boot
 async function gate(): Promise<boolean> {
   let country = '';
   try { country = (await (await fetch('/api/geo')).json()).country ?? ''; } catch { /* local dev */ }
-  if (country === 'US') {
+  const block = (msg: string) => {
     $('modal').classList.add('on');
-    $('modal').innerHTML = `<div class="mbox" style="--c:#FF9E9E"><div class="cb"></div><div class="ci"><div class="ptitle">Not available in the US</div><p class="big">StocksOver is not available to people in the United States.</p></div></div>`;
-    return false;
-  }
+    $('modal').innerHTML = `<div class="mbox" style="--c:#FF9E9E"><div class="cb"></div><div class="ci"><div class="ptitle">Not available</div><p class="big">${msg}</p></div></div>`;
+  };
+  if (country === 'US') { block('StocksOver is not available to people in the United States.'); return false; }
   if (localStorage.getItem('so.notUS') === '1') return true;
-  const r = await modal(`<div class="ptitle">Before you play</div>
+  const r = await modal(`<div class="rtitle">BEFORE YOU PLAY</div>
     <p class="big">StocksOver is a testnet game on ${CHAIN.name}. It is not available to US persons or people located in the United States.</p>
-    <div class="btns center">${mbtn('yes', "I'm not a US person", '#B8F09E')}${mbtn('no', 'I am in the US', '#FF9E9E')}</div><i data-lock></i>`);
-  if (r !== 'yes') {
-    $('modal').classList.add('on');
-    $('modal').innerHTML = `<div class="mbox" style="--c:#FF9E9E"><div class="cb"></div><div class="ci"><div class="ptitle">Sorry!</div><p class="big">StocksOver is not available in the United States.</p></div></div>`;
-    return false;
-  }
+    <div class="btns center">${mbtn('yes', "I'm not a US person", '#B8F09E')}${mbtn('no', 'I am in the US', '#FF9E9E')}</div>`, CH, true);
+  if (r !== 'yes') { block('Sorry! StocksOver is not available in the United States.'); return false; }
   localStorage.setItem('so.notUS', '1');
   return true;
 }
 
 function fit() {
   const el = $('stage');
-  const sc = Math.min(1, (innerWidth - 16) / 1320, (innerHeight - 70) / 960);
+  const sc = Math.min(1, (innerWidth - 16) / 1320, (innerHeight - 66) / 960);
   el.style.transform = `scale(${Math.max(sc, 0.3)})`;
-  el.style.marginBottom = `${960 * sc - 960 + 16}px`;
-  el.style.marginRight = el.style.marginLeft = `${Math.max(0, (innerWidth - 1320 * sc) / 2)}px`;
+  el.style.marginBottom = `${960 * sc - 960 + 8}px`;
+  el.style.marginLeft = `${Math.max(0, (innerWidth - 1320 * sc) / 2)}px`;
 }
 addEventListener('resize', fit);
 
 async function boot() {
+  buildStage();
   fit();
   draw();
   if (!(await gate())) return;
+  unlock();
   if (localStorage.getItem('so.connected') === '1') {
     await sleep(300);
     try {
       const p = wallets[0]?.provider ?? (window as any).ethereum;
       const accs = p ? await p.request({ method: 'eth_accounts' }) : [];
-      if (accs.length) await connect(p);
+      if (accs.length) { await connect(p); await loadSession().catch(() => null); }
     } catch { /* stay signed out */ }
   }
   await refresh(true).catch(e => setStatus(errText(e)));
-  setInterval(() => refresh().catch(() => {}), 3000);
+  maybeDecide();
+  setInterval(() => refresh().then(() => maybeDecide()).catch(() => {}), 2500);
 }
 boot();
-if (import.meta.env.DEV) (window as any).__so = { cardModal, wheelModal, modal };
+if (import.meta.env.DEV) (window as any).__so = { cardModal, wheelModal, modal, startDice, setDice, toast, sfx };

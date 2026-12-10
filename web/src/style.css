@@ -21,20 +21,19 @@ a { color: #FFF07A }
 .tick { font-family: 'Cabin Sketch'; font-weight: 700; font-size: 20px; line-height: 1 }
 .tprice { font-size: 15px; line-height: 1.1 }
 .tsub { font-size: 12px }
-.stamp { position: absolute; bottom: 2px; right: 5px; font-size: 13px; color: #FFF07A; filter: url(#chalk); transform: rotate(-8deg) }
+.stamp-old { position: absolute; bottom: 2px; right: 5px; font-size: 13px; color: #FFF07A; filter: url(#chalk); transform: rotate(-8deg) }
 .pawns { position: absolute; left: 3px; top: 2px; display: flex; gap: 2px; pointer-events: none }
 .pawn { width: 22px; height: 22px; border-radius: 50%; filter: url(#chalk); font: 700 11px 'Patrick Hand'; color: #26352D; display: flex; align-items: center; justify-content: center; flex: none }
 .pawn.more { background: #F3F0E6; font-size: 10px }
 
-.center { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px }
+.boardcenter { position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px }
 .smudge { position: absolute; border-radius: 50%; background: #ffffff12 }
 .smudge.a { left: 60px; top: 70px; width: 240px; height: 80px; filter: blur(14px) }
 .smudge.b { right: 70px; bottom: 90px; width: 200px; height: 60px; filter: blur(12px); transform: rotate(-20deg) }
 .chart { position: absolute; inset: 0; width: 100%; height: 100%; filter: url(#chalk); pointer-events: none }
-.topline { position: absolute; left: 90px; top: 80px; font-size: 26px; opacity: .55; filter: url(#chalk) }
 .title { font-family: 'Fredericka the Great'; font-size: 84px; line-height: .95; filter: url(#chalk) }
 .subtitle { font-size: 22px; color: #FFF07A; filter: url(#chalk) }
-.dice { display: flex; gap: 22px }
+.dice { display: flex }
 .die { width: 66px; height: 66px; padding: 9px; border: 3px solid #F3F0E6; border-radius: 10px; filter: url(#chalk); display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr) }
 .die div { display: flex; align-items: center; justify-content: center }
 .die i { width: 11px; height: 11px; border-radius: 50% }
@@ -82,3 +81,97 @@ a { color: #FFF07A }
 .amt { display: flex; align-items: center; gap: 6px; font-size: 34px; font-family: 'Cabin Sketch'; margin: 10px 0 }
 .amt input { all: unset; width: 100%; border-bottom: 3px dashed #F3F0E6; font: inherit; color: #FFF07A }
 @keyframes pop { from { transform: scale(.85) rotate(-2deg); opacity: 0 } }
+
+/* ================= v2: visibility, dice, pawns, header, toasts ================= */
+.top { position: sticky; top: 0; z-index: 8; background: #18181d }
+.wallet { gap: 8px }
+.sbtn { all: unset; cursor: pointer; width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 17px; border: 1.5px dashed #F3F0E655; opacity: .45 }
+.sbtn.on { opacity: 1; border-style: solid; border-color: #FFF07A }
+.chip { all: unset; cursor: pointer; padding: 4px 12px; border-radius: 20px; border: 1.5px dashed #FFF07A; color: #FFF07A; font-size: 16px; white-space: nowrap }
+.chip.on { border-style: solid; background: #FFF07A22 }
+.tbl { font-size: 17px; padding: 0 4px; white-space: nowrap }
+.tbl b { font-family: 'Cabin Sketch'; font-size: 21px; color: #FFF07A }
+.hbtn.green { background: #B8F09E }
+.hbtn.ghost { background: transparent; color: #F3F0E6; border: 1.5px solid #F3F0E688 }
+.hbtn:hover, .sbtn:hover, .chip:hover { filter: brightness(1.1); transform: rotate(-1deg) }
+
+.centerwrap { grid-row: 2 / 9; grid-column: 2 / 9; padding: 10px; position: relative }
+.title { margin-top: 6px }
+
+/* tiles: owner tint + name, your tiles glow, highlight, fly picking */
+.tile .tint { position: absolute; inset: 5px; background: var(--o); opacity: .2; border-radius: 3px }
+.tband { height: 15px; display: flex; align-items: center; justify-content: center; overflow: hidden }
+.tband span { font: 700 11px 'Patrick Hand'; color: #1d2a23; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; max-width: 100%; padding: 0 3px; filter: none; letter-spacing: .3px }
+.tile.mine .tb { border-color: #FFE14D !important; border-width: 3.5px; box-shadow: 0 0 14px #FFE14D66 }
+.tile.hl .tb { border-color: var(--o) !important; border-width: 4px; animation: pulse 1s ease-in-out infinite }
+.tile.sel .tsel, .tile.sel::after { content: ''; position: absolute; inset: 2px; background: #ffffff1f; filter: url(#chalk) }
+.tile.pick { animation: pickme 1.2s ease-in-out infinite }
+.tile.pick:hover .tb { border-color: #A3CCFF !important; border-width: 4px }
+.tile:hover .tb { opacity: 1; filter: url(#chalk) brightness(1.2) }
+.tin { padding-top: 12px; padding-bottom: 16px }
+@keyframes pulse { 50% { opacity: .45 } }
+@keyframes pickme { 50% { transform: translateY(-2px) } }
+
+/* pawns on their own layer */
+.pawnlayer { position: absolute; inset: 0; pointer-events: none }
+.pawn3 { position: absolute; left: 0; top: 0; width: 32px; height: 32px; transition: transform .17s ease-out; will-change: transform }
+.pawn3 span { position: absolute; inset: 0; border-radius: 50%; background: var(--pc); border: 2.5px solid #1d2a23; box-shadow: 0 3px 0 #0006, 0 0 0 2px var(--pc); display: flex; align-items: center; justify-content: center; font: 700 15px 'Cabin Sketch'; color: #1d2a23 }
+.pawn3.me { width: 36px; height: 36px; margin: -2px }
+.pawn3.me span { font-size: 17px; box-shadow: 0 3px 0 #0006, 0 0 0 3px #FFE14D, 0 0 18px 4px #FFE14D99; animation: mepulse 1.6s ease-in-out infinite }
+.pawn3.hl span { box-shadow: 0 0 0 4px var(--pc), 0 0 22px 6px var(--pc) }
+.youtag { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: 3px; font: 700 11px 'Cabin Sketch'; font-style: normal; background: #FFE14D; color: #1d2a23; padding: 0 5px; border-radius: 3px; letter-spacing: 1px }
+.youtag::after { content: ''; position: absolute; left: 50%; top: 100%; margin-left: -4px; border: 4px solid transparent; border-top-color: #FFE14D }
+.pawn3.hop span { animation: hop .19s ease-out }
+@keyframes hop { 40% { transform: translateY(-14px) scale(1.08) } }
+@keyframes mepulse { 50% { box-shadow: 0 3px 0 #0006, 0 0 0 3px #FFE14D, 0 0 28px 8px #FFE14DbB } }
+
+/* 3D chalk dice */
+.dice { position: relative; gap: 34px; margin: 6px 0 4px; height: 96px; align-items: center }
+.die3d { width: 76px; height: 76px; perspective: 600px; position: relative }
+.cube { position: absolute; inset: 0; transform-style: preserve-3d }
+.face { position: absolute; inset: 0; background: #2d3f35; border-radius: 12px; backface-visibility: hidden }
+.face .fb { position: absolute; inset: 3px; border: 3px solid #F3F0E6; border-radius: 10px; filter: url(#chalk) }
+.face .pips { position: absolute; inset: 11px; display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr); filter: url(#chalk) }
+.face .pips div { display: flex; align-items: center; justify-content: center }
+.face .pips i { width: 13px; height: 13px; border-radius: 50%; background: #F3F0E6 }
+.face.f1 .pips i { width: 17px; height: 17px; background: #FF9E9E }
+.f1 { transform: rotateY(0deg) translateZ(38px) }
+.f6 { transform: rotateY(180deg) translateZ(38px) }
+.f2 { transform: rotateY(90deg) translateZ(38px) }
+.f5 { transform: rotateY(-90deg) translateZ(38px) }
+.f3 { transform: rotateX(90deg) translateZ(38px) }
+.f4 { transform: rotateX(-90deg) translateZ(38px) }
+.cube.rolling { animation: tumble .5s linear infinite }
+@keyframes tumble { from { transform: rotateX(0) rotateY(0) rotateZ(0) } to { transform: rotateX(360deg) rotateY(720deg) rotateZ(180deg) } }
+.die3d.shake { animation: shake .35s ease-in-out infinite }
+.die3d:nth-child(2).shake { animation-duration: .29s }
+@keyframes shake { 0%,100% { transform: translate(0,0) } 25% { transform: translate(-10px,-14px) rotate(-8deg) } 50% { transform: translate(6px,-4px) } 75% { transform: translate(10px,-16px) rotate(8deg) } }
+.die3d.land { animation: land .95s cubic-bezier(.3,.7,.4,1) }
+@keyframes land { 0% { transform: translateY(-70px) } 45% { transform: translateY(0) } 60% { transform: translateY(-18px) } 75% { transform: translateY(0) } 85% { transform: translateY(-5px) } 100% { transform: translateY(0) } }
+.dshadow { position: absolute; left: 8px; right: 8px; bottom: -12px; height: 10px; border-radius: 50%; background: #0005; filter: blur(4px) }
+.dust { position: absolute; top: 70%; border-radius: 50%; background: #F3F0E6; opacity: .8; pointer-events: none; animation: dust .85s ease-out forwards }
+@keyframes dust { to { transform: translate(var(--dx), var(--dy)); opacity: 0 } }
+
+/* side panel players */
+.prow { cursor: pointer; padding: 2px 4px; border-radius: 4px }
+.prow:hover { background: #ffffff12 }
+.prow.me .pn { color: #FFE14D }
+.dot { width: 24px; height: 24px; border-radius: 50%; background: var(--pc); font: 700 12px 'Cabin Sketch'; font-style: normal; color: #1d2a23; display: flex; align-items: center; justify-content: center; flex: none; border: 2px solid #1d2a23 }
+
+/* pop-ups */
+.mbox { width: min(480px, 100%) }
+.mrows { margin: 12px 0 4px; padding: 8px 12px; border: 2px dashed #F3F0E633; border-radius: 6px }
+.mbox .chead { margin-bottom: 4px }
+.mbox .chalkbtn.small { font-size: 22px; padding: 8px 20px }
+.namefield { display: flex; flex-direction: column; gap: 4px; margin: 10px 0 }
+.namefield label { font-size: 16px; opacity: .7 }
+.namefield input { all: unset; border-bottom: 2.5px dashed #F3F0E6; font: 24px 'Cabin Sketch'; color: #FFF07A; padding: 4px 2px }
+.flip { animation: flip .45s ease-out }
+@keyframes flip { from { transform: perspective(600px) rotateY(90deg) } }
+
+/* toasts */
+.toasts { position: fixed; top: 62px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 20; pointer-events: none; align-items: center }
+.toast { background: #26352D; border: 2.5px solid var(--c); border-radius: 8px; padding: 10px 18px; font-size: 19px; box-shadow: 0 8px 24px #0008; animation: tin .3s ease-out; max-width: 520px; text-align: center }
+.toast b { font-weight: 400 }
+.toast.out { opacity: 0; transform: translateY(-10px); transition: all .5s }
+@keyframes tin { from { opacity: 0; transform: translateY(-14px) scale(.95) } }

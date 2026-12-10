@@ -47,6 +47,8 @@ async function bot(key, n) {
         if (bal < 30_000_000n) await send(dep.faucet, FAUCET, 'claim');
         await send(dep.usdc, ERC20, 'approve', [dep.game, 2n ** 255n]);
         await send(dep.game, GAME, 'deposit', [30_000_000n]);
+        const NAMES = ['chalkqueen', 'bullrunner', 'memelord', 'diamondhands', 'tendies', 'bagholder', 'stonkwizard', 'rentlord'];
+        await send(dep.game, GAME, 'setName', [NAMES[(n - 1) % NAMES.length]]).catch(() => {});
         console.log(tag, 'deposited $30');
         continue;
       }

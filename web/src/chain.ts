@@ -3,10 +3,12 @@ import {
   createPublicClient, createWalletClient, custom, http, parseEventLogs, type Address, type Hash, type EIP1193Provider,
 } from 'viem';
 import { baseSepolia, foundry } from 'viem/chains';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { parseEther, type Hex } from 'viem';
 import { ABIS } from './generated/abis';
 import { DEPLOYMENTS } from './generated/deployments';
 
-const CHAIN_ID = Number(import.meta.env.VITE_CHAIN_ID ?? 84532);
+export const CHAIN_ID = Number(import.meta.env.VITE_CHAIN_ID ?? 84532);
 export const CHAIN = CHAIN_ID === 31337 ? foundry : baseSepolia;
 const RPC = import.meta.env.VITE_RPC_URL || (CHAIN_ID === 31337 ? 'http://127.0.0.1:8545' : 'https://sepolia.base.org');
 export const DEP = DEPLOYMENTS[String(CHAIN_ID)];
@@ -68,6 +70,8 @@ export function disconnect() {
   localStorage.removeItem('so.connected');
   account = null;
   wallet = null;
+  session = null;
+  sessionWallet = null;
 }
 
 // ------------------------------------------------------------------ reads
@@ -104,16 +108,64 @@ export async function readStockBalances(a: Address): Promise<bigint[]> {
   return Promise.all(DEP.stocks.map(s => pub.readContract({ address: s, abi: ABIS.erc20, functionName: 'balanceOf', args: [a] }) as Promise<bigint>));
 }
 
+export async function readNames(addrs: Address[]): Promise<string[]> {
+  if (!addrs.length) return [];
+  return (await pub.readContract({ ...game, functionName: 'getNames', args: [addrs] })) as string[];
+}
+
+// ------------------------------------------------------------------ quick play (session key)
+// A throwaway key kept in this browser. The contract lets it play moves for you, never withdraw.
+export let session: null | { account: ReturnType<typeof privateKeyToAccount>; expiry: number } = null;
+let sessionWallet: ReturnType<typeof createWalletClient> | null = null;
+const skey = () => `so.sk.${CHAIN_ID}.${account!.toLowerCase()}`;
+export const SESSION_GAS = CHAIN_ID === 31337 ? 0n : parseEther('0.0005');
+
+export async function loadSession() {
+  session = null; sessionWallet = null;
+  if (!account || !DEP) return null;
+  const k = localStorage.getItem(skey()) as Hex | null;
+  if (!k) return null;
+  const acc = privateKeyToAccount(k);
+  const [player, expiry] = (await pub.readContract({ ...game, functionName: 'sessions', args: [acc.address] })) as [Address, bigint];
+  if (player.toLowerCase() !== account.toLowerCase() || Number(expiry) < Date.now() / 1000 + 60) return null;
+  session = { account: acc, expiry: Number(expiry) };
+  sessionWallet = createWalletClient({ account: acc, chain: CHAIN, transport: http(RPC) });
+  return session;
+}
+
+export async function startSession(name: string, hours = 24) {
+  let k = localStorage.getItem(skey()) as Hex | null;
+  if (!k) { k = generatePrivateKey(); localStorage.setItem(skey(), k); }
+  const acc = privateKeyToAccount(k);
+  const expiry = BigInt(Math.floor(Date.now() / 1000) + hours * 3600);
+  await send(DEP.game, ABIS.game, 'startSession', [acc.address, expiry, name.slice(0, 20)], SESSION_GAS, false);
+  if (CHAIN_ID === 31337) await pub.request({ method: 'anvil_setBalance' as any, params: [acc.address, '0x56BC75E2D63100000'] as any }).catch(() => {});
+  return loadSession();
+}
+
+export async function endSession() {
+  await send(DEP.game, ABIS.game, 'endSession', [], 0n, false);
+  session = null; sessionWallet = null;
+}
+
+export async function sessionGasLeft(): Promise<bigint> {
+  return session ? pub.getBalance({ address: session.account.address }) : 0n;
+}
+
 // ------------------------------------------------------------------ writes
-async function send(address: Address, abi: any, functionName: string, args: any[] = []) {
+async function send(address: Address, abi: any, functionName: string, args: any[] = [], value = 0n, quick = true) {
   if (!wallet || !account) throw new Error('Connect your wallet first.');
-  await ensureChain();
+  // Game moves go through the Quick Play key when it is on: no wallet pop-up.
+  const useSession = quick && session && sessionWallet && session.expiry > Date.now() / 1000 + 10;
+  const from: any = useSession ? session!.account : account;
+  const client: any = useSession ? sessionWallet : wallet;
+  if (!useSession) await ensureChain();
   // Simulate against the pending block (the latest block's clock can lag behind the roll cooldown).
-  const { request } = await pub.simulateContract({ address, abi, functionName, args, account, blockTag: 'pending' } as any);
+  const { request } = await pub.simulateContract({ address, abi, functionName, args, account: from, value, blockTag: 'pending' } as any);
   // Dice and cards are random per block, so the real path can cost more gas than the estimate: add headroom.
-  const est = await pub.estimateGas({ ...(request as any), account, blockTag: 'pending' } as any).catch(() => 300_000n);
+  const est = await pub.estimateGas({ ...(request as any), account: from, blockTag: 'pending' } as any).catch(() => 300_000n);
   const gas = (est * 3n) / 2n + 250_000n;
-  const hash: Hash = await wallet.writeContract({ ...(request as any), gas });
+  const hash: Hash = await client.writeContract({ ...(request as any), gas });
   const receipt = await pub.waitForTransactionReceipt({ hash });
   if (receipt.status !== 'success') throw new Error('Transaction failed');
   return { hash, logs: parseEventLogs({ abi: ABIS.game, logs: receipt.logs }) as any[] };
@@ -129,10 +181,12 @@ export const tx = {
   settleBank: (sq: number) => send(DEP.game, ABIS.game, 'settleBankDebtWithTile', [sq]),
   settleNoTiles: () => send(DEP.game, ABIS.game, 'settleWithoutTiles'),
   payDebt: () => send(DEP.game, ABIS.game, 'payDebt'),
-  deposit: (amt: bigint) => send(DEP.game, ABIS.game, 'deposit', [amt]),
-  withdraw: (amt: bigint) => send(DEP.game, ABIS.game, 'withdraw', [amt]),
-  approve: (amt: bigint) => send(DEP.usdc, ABIS.erc20, 'approve', [DEP.game, amt]),
-  faucet: () => send(DEP.faucet, ABIS.faucet, 'claim'),
+  deposit: (amt: bigint) => send(DEP.game, ABIS.game, 'deposit', [amt], 0n, false),
+  withdraw: (amt: bigint) => send(DEP.game, ABIS.game, 'withdraw', [amt], 0n, false),
+  approve: (amt: bigint) => send(DEP.usdc, ABIS.erc20, 'approve', [DEP.game, amt], 0n, false),
+  faucet: () => send(DEP.faucet, ABIS.faucet, 'claimAndDeposit', [DEP.game], 0n, false),
+  faucetToWallet: () => send(DEP.faucet, ABIS.faucet, 'claim', [], 0n, false),
+  setName: (n: string) => send(DEP.game, ABIS.game, 'setName', [n.slice(0, 20)]),
   resetSeason: () => send(DEP.game, ABIS.game, 'resetSeason'),
 };
 
@@ -148,6 +202,7 @@ export function errText(e: any): string {
   const reason = e?.cause?.reason || e?.cause?.data?.args?.[0];
   if (/User rejected|denied/i.test(m)) return 'You cancelled it in your wallet.';
   if (reason === 'owner changed') return 'Someone else took that tile first.';
+  if (/insufficient funds|exceeds the balance/i.test(m)) return 'Out of gas money. Add a little ETH (or restart Quick Play).';
   if (reason === 'cooldown') return 'Wait a moment before rolling again.';
   if (reason) return reason;
   return m.split('\n')[0].slice(0, 160);

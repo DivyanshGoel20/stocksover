@@ -1,26 +1,27 @@
-// Headless end-to-end check against a local anvil chain + `VITE_CHAIN_ID=31337 vite`.
-// Injects a stand-in wallet that forwards to anvil (whose dev accounts are unlocked).
-// Usage: node e2e/play.cjs [outDir] [rolls]
+// Headless end-to-end play-through against a local chain (./dev.sh running).
+// Injects a stand-in wallet (anvil dev accounts are unlocked) and counts how many times the wallet is asked to sign.
+// Usage: ACCT=<anvil address> node e2e/play.cjs [outDir] [turns]
 const path = require('path'), fs = require('fs'), os = require('os');
 const { chromium } = require(process.env.PW || path.join(os.homedir(), 'lamplighter/node_modules/playwright-core'));
 const OUT = process.argv[2] || '/tmp/so-e2e';
-const ROLLS = +(process.argv[3] || 12);
-const ACCT = process.env.ACCT || '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+const TURNS = +(process.argv[3] || 20);
+const ACCT = process.env.ACCT || '0x976EA74026E726554dB657fA54763abd0C3a0aa9';
 fs.mkdirSync(OUT, { recursive: true });
 const exe = () => { const d = path.join(os.homedir(), '.cache/ms-playwright'); const hs = fs.readdirSync(d).filter(x => x.startsWith('chromium_headless_shell')).sort().pop(); const sub = fs.readdirSync(path.join(d, hs)).find(x => x.startsWith('chrome-')); return path.join(d, hs, sub, 'chrome-headless-shell'); };
 
 (async () => {
-  const b = await chromium.launch({ executablePath: process.env.CHROME || exe() });
-  const p = await b.newPage({ viewport: { width: 1400, height: 1060 } });
+  const b = await chromium.launch({ executablePath: process.env.CHROME || exe(), args: ['--autoplay-policy=no-user-gesture-required'] });
+  const p = await b.newPage({ viewport: { width: 1440, height: 1000 } });
   const errs = [];
   p.on('pageerror', e => errs.push('pageerror: ' + e.message));
-  p.on('console', m => { if (m.type() === 'error' && !/fonts|favicon|api\/geo/.test(m.text())) errs.push('console: ' + m.text()); });
+  p.on('console', m => { if (m.type() === 'error' && !/fonts|favicon|api\/geo|404/.test(m.text())) errs.push('console: ' + m.text()); });
   await p.addInitScript(acct => {
+    window.__walletSigns = [];
     const rpc = async (method, params) => { const r = await fetch('http://127.0.0.1:8545', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }); const j = await r.json(); if (j.error) { const e = new Error(j.error.message); e.code = j.error.code; e.data = j.error.data; throw e; } return j.result; };
     const provider = { request: async ({ method, params }) => {
       if (method === 'eth_requestAccounts' || method === 'eth_accounts') return [acct];
       if (method === 'wallet_switchEthereumChain' || method === 'wallet_addEthereumChain') return null;
-      if (method === 'eth_sendTransaction') params[0].from = acct;
+      if (method === 'eth_sendTransaction') { params[0].from = acct; window.__walletSigns.push(params[0].data?.slice(0, 10)); }
       return rpc(method, params || []);
     }, on() {} };
     window.ethereum = provider;
@@ -30,51 +31,46 @@ const exe = () => { const d = path.join(os.homedir(), '.cache/ms-playwright'); c
   await p.waitForTimeout(1500);
   await p.screenshot({ path: OUT + '/01-gate.png' });
   await p.click('[data-m="yes"]');
-  await p.waitForTimeout(800);
-  await p.screenshot({ path: OUT + '/02-signed-out.png' });
-  await p.click('#conn');
+  await p.waitForTimeout(600);
+  await p.click('[data-h="connect"]');
   await p.waitForTimeout(1500);
-  const click = async sel => { await p.click(sel); await p.waitForTimeout(300); await p.waitForFunction(() => !document.querySelector('#roll') || document.querySelector('#roll').textContent !== '…', null, { timeout: 30000 }); await p.waitForTimeout(500); };
-  if (await p.$('[data-act="faucet"]')) await click('[data-act="faucet"]');
-  await p.screenshot({ path: OUT + '/03-join.png' });
-  await p.click('[data-act="deposit"]');
-  await p.waitForTimeout(300);
-  await p.fill('#amt', process.env.DEPOSIT || '40');
-  await p.screenshot({ path: OUT + '/04-deposit-modal.png' });
-  await p.click('[data-m="ok"]');
-  await p.waitForTimeout(2500);
-  await p.screenshot({ path: OUT + '/05-joined.png' });
+  await p.screenshot({ path: OUT + '/02-onboard.png' });
   const log = [];
-  for (let i = 0; i < ROLLS; i++) {
-    // wait until roll is possible or an action is pending
-    await p.waitForFunction(() => { const r = document.querySelector('#roll'); return document.querySelector('.card.hot') || (r && !r.disabled); }, null, { timeout: 30000 });
-    const hot = await p.$('.card.hot');
-    if (hot) {
-      const title = await p.textContent('.card.hot .ptitle');
-      log.push('pending: ' + title);
-      const en = async s => { const h = await p.$(s); return h && !(await h.isDisabled()) ? h : null; };
-      const pick = (await en('.card.hot [data-act="payDebt"]')) || (await en('.card.hot [data-act="buy"]')) || (await en('.card.hot [data-act="takeover"]')) || (await p.$('.card.hot [data-act="settleRent"]')) || (await p.$('.card.hot [data-act="settleBank"]')) || (await p.$('.card.hot [data-act="settleNone"]'));
-      if (/Fly/.test(title) && !(await p.$('.card.hot .warn'))) { await p.click('.tile[data-i="29"]'); await p.waitForTimeout(200); await p.screenshot({ path: OUT + `/fly-${i}.png` }); await click('[data-act="fly"]'); }
-      else if (pick) await click('.card.hot [data-act="' + (await pick.getAttribute('data-act')) + '"]' + ((await pick.getAttribute('data-arg')) ? `[data-arg="${await pick.getAttribute('data-arg')}"]` : ''));
-      else await click('[data-act="pass"]');
-      await p.screenshot({ path: OUT + `/after-action-${i}.png` });
+  let shots = 0, quickOnAt = -1;
+  const visible = async s => { const h = await p.$(s); return h && (await h.isVisible()) && !(await h.isDisabled()) ? h : null; };
+  for (let i = 0; i < TURNS * 6 && shots < 400; i++) {
+    await p.waitForTimeout(500);
+    if (await p.$('.modal.on')) {
+      const title = ((await p.textContent('.modal.on .mbox').catch(() => '')) || '').replace(/\s+/g, ' ').slice(0, 70);
+      if (await p.$('#pname')) await p.fill('#pname', 'tester');
+      const order = ['ok', 'faucet', 'on', 'buy', 'takeover', 'payDebt', 'pick', 'fly', 'settleNone', 'pass'];
+      let clicked = false;
+      for (const k of order) {
+        const h = await visible(`.modal.on [data-m="${k}"]`);
+        if (h) { log.push(`popup "${title}" -> ${k}`); await p.screenshot({ path: `${OUT}/pop-${String(++shots).padStart(3, '0')}-${k}.png` }); await h.click(); clicked = true; if (k === 'on') quickOnAt = (await p.evaluate(() => window.__walletSigns.length)); break; }
+      }
+      if (!clicked) { const s = await visible('.modal.on [data-m^="settle:"]'); if (s) { log.push(`popup "${title}" -> settle`); await s.click(); } }
       continue;
     }
-    await p.click('#roll');
-    // dismiss any card / wheel modal(s)
-    for (let k = 0; k < 40; k++) {
-      await p.waitForTimeout(400);
-      const m = await p.$('.modal.on [data-m="ok"]');
-      if (m && await m.isVisible()) { const t = await p.textContent('.modal.on .mbox'); log.push('modal: ' + t.replace(/\s+/g, ' ').slice(0, 90)); await p.screenshot({ path: OUT + `/modal-${i}-${k}.png` }); await m.click(); continue; }
-      const rb = await p.textContent('#roll').catch(() => '');
-      if (rb !== '…' && !(await p.$('.modal.on'))) break;
+    if (await p.$('.tile.pick')) { await p.click('.tile[data-i="29"]', { force: true }); continue; }
+    const roll = await visible('#roll');
+    if (roll) {
+      const label = await roll.textContent();
+      if (/ROLL|JOIN|DECIDE|PAY/.test(label)) {
+        await roll.click();
+        if (/ROLL/.test(label)) {
+          await p.waitForTimeout(700);
+          await p.screenshot({ path: `${OUT}/roll-${String(++shots).padStart(3, '0')}-rolling.png` });
+          await p.waitForFunction(() => !/ROLLING|…/.test(document.querySelector('#roll').textContent) || document.querySelector('.modal.on'), null, { timeout: 30000 });
+          log.push('rolled: ' + (await p.textContent('#status')));
+        }
+      }
     }
-    log.push(`roll ${i}: ` + (await p.textContent('#status')));
-    await p.screenshot({ path: OUT + `/roll-${i}.png` });
-    await p.waitForTimeout(2100); // cooldown
   }
   await p.screenshot({ path: OUT + '/99-final.png' });
+  const signs = await p.evaluate(() => window.__walletSigns);
   console.log(log.join('\n'));
+  console.log(`WALLET SIGNATURES: ${signs.length} total, ${quickOnAt >= 0 ? signs.length - quickOnAt : 'n/a'} after Quick Play was turned on`);
   console.log('ERRORS:', errs.length ? errs.join('\n') : 'none');
   await b.close();
 })().catch(e => { console.error('FAILED', e); process.exit(1); });
