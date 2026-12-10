@@ -4,6 +4,16 @@
 
 Built for Base's *Stocks Maxxing* builder quest (Meme & Community Economies track). **Testnet only for now** (Base Sepolia, with test stock tokens).
 
+**Play it:** https://stocksover.vercel.app (Base Sepolia). New wallets get a few cents of test ETH for gas automatically, then one click gives $100 of test USDC on the table. Turn on Quick Play once and every move after that is signature-free for 24 hours. Works on phones and laptops.
+
+| Contract (Base Sepolia) | Address |
+|---|---|
+| StocksOver game | [0x7907b7a27cBbe9f0fF186ee489CCCE02AD8F20eC](https://sepolia.basescan.org/address/0x7907b7a27cBbe9f0fF186ee489CCCE02AD8F20eC) |
+| Test USDC faucet | [0x43507e26A8b21ADaEDbbeCB3d5931f43cAB1495F](https://sepolia.basescan.org/address/0x43507e26A8b21ADaEDbbeCB3d5931f43cAB1495F) |
+| Test stock exchange | [0x93dAEb35c356c768660d1a5b78b91f8A9aB2232A](https://sepolia.basescan.org/address/0x93dAEb35c356c768660d1a5b78b91f8A9aB2232A) |
+
+All addresses: `contracts/deployments/84532.json`.
+
 ## How it plays
 
 - Deposit USDC to the table, roll two dice, move around 32 squares.
