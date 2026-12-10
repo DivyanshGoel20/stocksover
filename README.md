@@ -1,0 +1,72 @@
+# StocksOver
+
+**Buy it, rent it, take it over.** One shared chalkboard board on Base where every company square is backed by a real stock token. Everyone rolls on the same board, whenever they like.
+
+Built for Base's *Stocks Maxxing* builder quest (Meme & Community Economies track). **Testnet only for now** (Base Sepolia, with test stock tokens).
+
+## How it plays
+
+- Deposit USDC to the table, roll two dice, move around 32 squares.
+- **Company tile, nobody owns it:** buy it for the tile price. That money buys the company's stock, held inside the tile.
+- **Someone owns it:** pay them 10% of the tile price as rent. Then you may **take it over** for 120% of the price: the owner gets 110% back, the bank keeps 10%, and the tile's price becomes 1.2 times what it was.
+- **RUMOR:** draw one of 8 cards: Hot Tip (+$0.50), SEC Fine (−$0.50), Surprise Dividend (+$0.10 per tile), Upkeep Bill (−$0.10 per tile), Opening Bell (go to START), Bull Market (forward 1–6), Bear Market (back 1–6), Double Down (roll again).
+- **MARKET WHEEL:** +$1, +$0.50, +$0.25, $0, −$0.25, −$0.50 or −$1, settled with the bank.
+- **FLY ANYWHERE:** pay $0.25 and fly to any company tile, or stay for free.
+- **SAFE / REST** and **START:** nothing happens.
+- **Can't pay rent?** Hand one of your tiles to the owner. **Can't pay a fine or wheel loss?** Sell one of your tiles to the bank; it becomes free for anyone. No tiles left: you pay what you have and are out until you deposit again. You can always deposit and pay in cash instead.
+- **Every Monday 00:00 UTC** the board resets: tiles go back to starting prices and every owner receives the stock that was inside their tiles.
+- Not available to US persons.
+
+| Group | Stocks | Starting tile price |
+|---|---|---|
+| Meme Alley | AMC, HIMS, GME | $2 |
+| On the Move | AAL, RIVN, UBER | $3 |
+| Money Lane | SOFI, PYPL, HOOD | $4 |
+| Snack & Screen | SONY, NFLX, KO | $5 |
+| Frontier | ANT, NVDA, SPCX | $8 |
+| Big Box | AMZN, GOOGL, MCD | $10 |
+| Gadget Row | AAPL, TSLA, AMD | $12 |
+| Penthouse | MSFT, META, LLY | $15 |
+
+## Repo
+
+- `contracts/`: Foundry project.
+  - `src/StocksOver.sol`: the whole game.
+  - `src/IStockExchange.sol`: what the game needs from a stock exchange.
+  - `src/mocks/`: test USDC, test stock tokens, a fixed-price exchange (real Base prices from 2026-12-09) and a USDC faucet.
+- `web/`: Vite + TypeScript + viem app in the chalkboard style.
+  - `api/geo.ts` is a Vercel function used to block US visitors.
+  - `scripts/bots.mjs` runs bot players.
+  - `e2e/play.cjs` is a headless browser play-through.
+
+## Run locally
+
+```bash
+# 1. contracts
+cd contracts
+forge install foundry-rs/forge-std --no-git   # first time only
+forge test
+anvil &                                        # local chain
+ROLL_COOLDOWN=2 forge script script/Deploy.s.sol --rpc-url http://127.0.0.1:8545 \
+  --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 --broadcast
+# 2. app
+cd ../web && npm install && npm run sync
+VITE_CHAIN_ID=31337 npm run dev                # http://localhost:5173
+CHAIN_ID=31337 npm run bots                    # optional: 3 bot players
+```
+
+For a local browser wallet, import an anvil dev key into MetaMask and add the network `http://127.0.0.1:8545` (chain id 31337).
+
+## Deploy to Base Sepolia
+
+1. `cp contracts/.env.example contracts/.env` and put in a **testnet-only** private key that holds a little Base Sepolia ETH.
+2. `contracts/deploy-sepolia.sh`. This deploys everything, seeds the bank with $500 of test USDC, and writes `contracts/deployments/84532.json` plus `web/src/generated/deployments.ts`.
+3. Build the app: `cd web && npm run build` (default chain is Base Sepolia), then host `web/` on Vercel.
+4. Bots on Sepolia (optional): `CHAIN_ID=84532 BOT_KEYS=0xk1,0xk2 npm run bots` (each bot wallet needs a little ETH).
+
+## Moving to mainnet later
+
+The game only talks to the stock market through `IStockExchange` (`buy(stock, usdcIn)` and `sell(stock, stockIn)`). For mainnet:
+- write an adapter that swaps USDC for the real Coinbase tokenized stocks on Base (e.g. via the 0x Swap API or DEX pools);
+- pass the real USDC and the 24 real stock token addresses to the constructor;
+- replace `block.prevrandao` dice with a VRF.

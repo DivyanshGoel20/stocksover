@@ -3,6 +3,7 @@ import fs from 'node:fs';
 const root = new URL('../../contracts/', import.meta.url);
 const outDir = new URL('../src/generated/', import.meta.url);
 fs.mkdirSync(outDir, { recursive: true });
+if (!fs.existsSync(new URL('out/', root))) { console.log('contracts/out missing: run `forge build` first; keeping existing src/generated'); process.exit(0); }
 const abi = n => JSON.parse(fs.readFileSync(new URL(`out/${n}.sol/${n}.json`, root))).abi;
 const abis = { game: abi('StocksOver'), erc20: abi('MockERC20'), faucet: abi('TestUSDCFaucet') };
 fs.writeFileSync(new URL('abis.ts', outDir), `export const ABIS = ${JSON.stringify(abis)} as const;\n`);

@@ -4,9 +4,10 @@
   "type": "module",
   "scripts": {
     "sync": "node scripts/sync.mjs",
-    "dev": "npm run sync && vite",
-    "build": "npm run sync && tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "bots": "node scripts/bots.mjs"
   },
   "dependencies": {
     "viem": "^2.58.10"
