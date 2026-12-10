@@ -393,6 +393,38 @@ contract StocksOverTest is Test {
         _checkBooks();
     }
 
+    function test_staleTakeoverOfferRejected() public {
+        _buyAt(alice, 18);
+        game.hPlace(bob, 18);
+        game.hLand(bob); // bob pays alice rent, gets a takeover offer
+        game.hPlace(carol, 18);
+        game.hLand(carol);
+        vm.prank(carol);
+        game.takeover(); // carol takes it first
+        vm.prank(bob);
+        vm.expectRevert("owner changed");
+        game.takeover();
+    }
+
+    function test_payDebtInCashAfterDeposit() public {
+        _buyAt(alice, 31);
+        _buyAt(bob, 1);
+        uint256 w = _bal(bob) - 1e6;
+        vm.prank(bob);
+        game.withdraw(w);
+        game.hPlace(bob, 31);
+        game.hLand(bob);
+        uint256 a = _bal(alice);
+        vm.startPrank(bob);
+        game.deposit(5e6);
+        game.payDebt();
+        vm.stopPrank();
+        assertEq(_bal(alice), a + 1.5e6);
+        assertEq(game.getTile(1).owner, bob, "kept the tile");
+        assertEq(uint8(game.getPlayer(bob).pending), 0);
+        _checkBooks();
+    }
+
     function test_withdrawBlockedWhileInDebt() public {
         _buyAt(alice, 31);
         _buyAt(bob, 1);

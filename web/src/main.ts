@@ -148,14 +148,17 @@ function actionHtml(): string {
   switch (me.pending) {
     case PENDING.Buy:
       return panel(`Buy ${tileName(me.pendingTile)}?`, `<p>Nobody owns it. Pay ${usd(t.price)} and that money buys real (test) ${tileName(me.pendingTile)} stock, held in your tile.</p>
-        <div class="btns">${btn('buy', `buy · ${usd(t.price)}`, '#B8F09E')}${btn('pass', 'skip', CH)}</div>`, true);
+        ${short$(me.balance, t.price)}
+        <div class="btns">${btn('buy', `buy · ${usd(t.price)}`, '#B8F09E', undefined, me.balance < t.price)}${btn('pass', 'skip', CH)}</div>`, true);
     case PENDING.Takeover:
       return panel(`Take over ${tileName(me.pendingTile)}?`, `<p>You paid rent to ${nameOf(t.owner)}. Take the tile for ${usd((t.price * 12n) / 10n)}: they get ${usd((t.price * 11n) / 10n)}, the bank keeps 10%.</p>
-        <div class="btns">${btn('takeover', `take over · ${usd((t.price * 12n) / 10n)}`, '#FF9E9E')}${btn('pass', 'skip', CH)}</div>`, true);
+        ${short$(me.balance, (t.price * 12n) / 10n)}
+        <div class="btns">${btn('takeover', `take over · ${usd((t.price * 12n) / 10n)}`, '#FF9E9E', undefined, me.balance < (t.price * 12n) / 10n)}${btn('pass', 'skip', CH)}</div>`, true);
     case PENDING.Fly: {
       const ok = isCompany(st.sel);
       return panel('Fly anywhere', `<p>Click any company tile on the board, then fly there for $0.25. Or stay here for free.</p>
-        <div class="btns">${ok ? btn('fly', `fly to ${tileName(st.sel)} · $0.25`, '#A3CCFF') : ''}${btn('pass', 'stay', CH)}</div>`, true);
+        ${short$(me.balance, 250000n)}
+        <div class="btns">${ok ? btn('fly', `fly to ${tileName(st.sel)} · $0.25`, '#A3CCFF', undefined, me.balance < 250000n) : ''}${btn('pass', 'stay', CH)}</div>`, true);
     }
     case PENDING.RentDebt:
     case PENDING.BankDebt: {
@@ -163,6 +166,8 @@ function actionHtml(): string {
       const mine = st.board.map((x, i) => [x, i] as const).filter(([x]) => same(x.owner, account));
       const what = rent ? `You can't pay ${usd(me.debt)} rent to ${nameOf(me.creditor)}. Hand them one of your tiles:` : `You can't pay ${usd(me.debt)} to the bank. Sell one of your tiles to the bank (it becomes free for anyone):`;
       return panel(rent ? 'Rent due' : 'Bank bill due', `<p>${what}</p>
+        ${me.balance >= me.debt ? `<div class="btns">${btn('payDebt', `pay ${usd(me.debt)} in cash`, '#B8F09E')}</div><p class="dim">or give up a tile:</p>` : '<p class="dim">Or deposit more and pay in cash.</p>'}
+        <div class="btns">${btn('deposit', 'deposit', '#FFF07A')}</div>
         <div class="btns">${mine.length ? mine.map(([x, i]) => btn(rent ? 'settleRent' : 'settleBank', `${tileName(i)} · ${usd(x.price)}`, '#FFC48C', i)).join('') : btn('settleNone', 'pay what I have', '#FFC48C')}</div>`, true);
     }
   }
@@ -174,8 +179,9 @@ function actionHtml(): string {
 }
 const panel = (title: string, body: string, hot = false) =>
   `<div class="card ${hot ? 'hot' : ''}" style="--c:${hot ? '#FFF07A' : CH}"><div class="cb ${hot ? '' : 'dashed'}"></div><div class="ci"><div class="ptitle">${title}</div>${body}</div></div>`;
-const btn = (act: string, label: string, c: string, arg?: number) =>
-  `<button class="btn chalkbtn small" style="--c:${c}" data-act="${act}" ${arg !== undefined ? `data-arg="${arg}"` : ''}>${esc(label)}</button>`;
+const btn = (act: string, label: string, c: string, arg?: number, disabled = false) =>
+  `<button class="btn chalkbtn small" style="--c:${c}" data-act="${act}" ${arg !== undefined ? `data-arg="${arg}"` : ''} ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
+const short$ = (have: bigint, need: bigint) => (have >= need ? '' : `<p class="warn">You have ${usd(have)}: deposit ${usd(need - have)} more to do this.</p>`);
 
 function playersHtml() {
   const list = [...st.players].filter(x => !x.p.out || same(x.addr, account)).sort((a, b) => (b.p.balance > a.p.balance ? 1 : -1)).slice(0, 8);
@@ -335,6 +341,7 @@ async function act(a: string, arg?: number) {
       case 'settleRent': await run(tx.settleRent(arg!)); setStatus(`You handed over ${tileName(arg!)}.`); break;
       case 'settleBank': await run(tx.settleBank(arg!)); setStatus(`You sold ${tileName(arg!)} to the bank.`); break;
       case 'settleNone': await run(tx.settleNoTiles()); break;
+      case 'payDebt': await run(tx.payDebt()); setStatus('Bill paid.'); break;
       case 'faucet': {
         const left = (st.w?.lastClaim ?? 0) + 3600 - Math.floor(Date.now() / 1000);
         if (st.w?.lastClaim && left > 0) { setStatus(`Faucet again in ${fmtLeft(left)}.`); break; }

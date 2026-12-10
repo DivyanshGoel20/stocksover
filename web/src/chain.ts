@@ -126,6 +126,7 @@ export const tx = {
   settleRent: (sq: number) => send(DEP.game, ABIS.game, 'settleRentWithTile', [sq]),
   settleBank: (sq: number) => send(DEP.game, ABIS.game, 'settleBankDebtWithTile', [sq]),
   settleNoTiles: () => send(DEP.game, ABIS.game, 'settleWithoutTiles'),
+  payDebt: () => send(DEP.game, ABIS.game, 'payDebt'),
   deposit: (amt: bigint) => send(DEP.game, ABIS.game, 'deposit', [amt]),
   withdraw: (amt: bigint) => send(DEP.game, ABIS.game, 'withdraw', [amt]),
   approve: (amt: bigint) => send(DEP.usdc, ABIS.erc20, 'approve', [DEP.game, amt]),
@@ -144,6 +145,8 @@ export function errText(e: any): string {
   const m = e?.shortMessage || e?.message || String(e);
   const reason = e?.cause?.reason || e?.cause?.data?.args?.[0];
   if (/User rejected|denied/i.test(m)) return 'You cancelled it in your wallet.';
+  if (reason === 'owner changed') return 'Someone else took that tile first.';
+  if (reason === 'cooldown') return 'Wait a moment before rolling again.';
   if (reason) return reason;
   return m.split('\n')[0].slice(0, 160);
 }

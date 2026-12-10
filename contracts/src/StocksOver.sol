@@ -217,6 +217,7 @@ contract StocksOver {
         if (p.pending != Pending.None) {
             emit Passed(msg.sender, p.pending);
             p.pending = Pending.None;
+            p.creditor = address(0);
         }
         if (p.bonusRoll) {
             p.bonusRoll = false;
@@ -257,12 +258,13 @@ contract StocksOver {
         uint8 idx = p.pendingTile;
         Tile storage t = tiles[idx];
         address prev = t.owner;
-        require(prev != address(0) && prev != msg.sender, "not takeable");
+        require(prev != address(0) && prev != msg.sender && prev == p.creditor, "owner changed");
         uint256 cost = (t.price * TAKEOVER_BPS) / 10_000;
         uint256 toOwner = (t.price * OWNER_BPS) / 10_000;
         require(p.balance >= cost, "balance");
         p.balance -= cost;
         p.pending = Pending.None;
+        p.creditor = address(0);
         players[prev].balance += toOwner;
         players[prev].tilesOwned--;
         bank += cost - toOwner;
@@ -292,6 +294,7 @@ contract StocksOver {
         require(p.pending == Pending.Buy || p.pending == Pending.Takeover || p.pending == Pending.Fly, "nothing to pass");
         emit Passed(msg.sender, p.pending);
         p.pending = Pending.None;
+        p.creditor = address(0);
     }
 
     /// Could not pay rent: hand one of your tiles (your choice) to the owner you owe. That settles the rent.
@@ -329,6 +332,22 @@ contract StocksOver {
         }
     }
 
+    /// Pay a pending rent or bank debt from your balance (for example after depositing more).
+    function payDebt() external lock {
+        Player storage p = players[msg.sender];
+        require(p.pending == Pending.RentDebt || p.pending == Pending.BankDebt, "no debt");
+        require(p.balance >= p.debt, "balance");
+        p.balance -= p.debt;
+        if (p.pending == Pending.RentDebt) {
+            players[p.creditor].balance += p.debt;
+            emit RentPaid(msg.sender, p.creditor, p.pendingTile, p.debt);
+        } else {
+            bank += p.debt;
+            emit PaidBank(msg.sender, p.debt);
+        }
+        _clearDebt(p);
+    }
+
     /// A debt is pending but you no longer have any tiles (e.g. after a reset): pay what you have and go out.
     function settleWithoutTiles() external lock {
         Player storage p = players[msg.sender];
@@ -362,6 +381,7 @@ contract StocksOver {
                     emit RentPaid(who, t.owner, sq, rent);
                     p.pending = Pending.Takeover;
                     p.pendingTile = sq;
+                    p.creditor = t.owner; // the takeover offer is only valid against this owner
                 } else if (p.tilesOwned > 0) {
                     p.pending = Pending.RentDebt;
                     p.pendingTile = sq;

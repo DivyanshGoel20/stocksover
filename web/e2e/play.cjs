@@ -39,7 +39,7 @@ const exe = () => { const d = path.join(os.homedir(), '.cache/ms-playwright'); c
   await p.screenshot({ path: OUT + '/03-join.png' });
   await p.click('[data-act="deposit"]');
   await p.waitForTimeout(300);
-  await p.fill('#amt', '40');
+  await p.fill('#amt', process.env.DEPOSIT || '40');
   await p.screenshot({ path: OUT + '/04-deposit-modal.png' });
   await p.click('[data-m="ok"]');
   await p.waitForTimeout(2500);
@@ -52,8 +52,9 @@ const exe = () => { const d = path.join(os.homedir(), '.cache/ms-playwright'); c
     if (hot) {
       const title = await p.textContent('.card.hot .ptitle');
       log.push('pending: ' + title);
-      const pick = (await p.$('.card.hot [data-act="buy"]')) || (await p.$('.card.hot [data-act="takeover"]')) || (await p.$('.card.hot [data-act="settleRent"]')) || (await p.$('.card.hot [data-act="settleBank"]')) || (await p.$('.card.hot [data-act="settleNone"]'));
-      if (/Fly/.test(title)) { await p.click('.tile[data-i="29"]'); await p.waitForTimeout(200); await p.screenshot({ path: OUT + `/fly-${i}.png` }); await click('[data-act="fly"]'); }
+      const en = async s => { const h = await p.$(s); return h && !(await h.isDisabled()) ? h : null; };
+      const pick = (await en('.card.hot [data-act="payDebt"]')) || (await en('.card.hot [data-act="buy"]')) || (await en('.card.hot [data-act="takeover"]')) || (await p.$('.card.hot [data-act="settleRent"]')) || (await p.$('.card.hot [data-act="settleBank"]')) || (await p.$('.card.hot [data-act="settleNone"]'));
+      if (/Fly/.test(title) && !(await p.$('.card.hot .warn'))) { await p.click('.tile[data-i="29"]'); await p.waitForTimeout(200); await p.screenshot({ path: OUT + `/fly-${i}.png` }); await click('[data-act="fly"]'); }
       else if (pick) await click('.card.hot [data-act="' + (await pick.getAttribute('data-act')) + '"]' + ((await pick.getAttribute('data-arg')) ? `[data-arg="${await pick.getAttribute('data-arg')}"]` : ''));
       else await click('[data-act="pass"]');
       await p.screenshot({ path: OUT + `/after-action-${i}.png` });
