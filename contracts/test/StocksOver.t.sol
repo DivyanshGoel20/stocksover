@@ -6,6 +6,7 @@ import {StocksOver, IERC20Like} from "../src/StocksOver.sol";
 import {MockERC20} from "../src/mocks/MockERC20.sol";
 import {MockStockExchange} from "../src/mocks/MockStockExchange.sol";
 import {IStockExchange} from "../src/IStockExchange.sol";
+import {TestUSDCFaucet, IDepositFor} from "../src/mocks/TestUSDCFaucet.sol";
 
 /// Test harness: lets tests place players and force dice/cards without fighting randomness.
 contract StocksOverHarness is StocksOver {
@@ -423,6 +424,76 @@ contract StocksOverTest is Test {
         assertEq(game.getTile(1).owner, bob, "kept the tile");
         assertEq(uint8(game.getPlayer(bob).pending), 0);
         _checkBooks();
+    }
+
+    // ------------------------------------------------------------ quick play
+
+    function test_sessionKeyPlaysForPlayer() public {
+        address key = address(0x5E55);
+        vm.deal(alice, 1 ether);
+        vm.prank(alice);
+        game.startSession{value: 0.001 ether}(key, uint64(block.timestamp + 1 days), "alice");
+        assertEq(key.balance, 0.001 ether, "gas forwarded");
+        assertEq(game.nameOf(alice), "alice");
+        game.setRollCooldown(0);
+        vm.prank(key);
+        game.roll();
+        assertGt(game.getPlayer(alice).lastRoll, 0, "rolled for alice");
+        assertFalse(game.getPlayer(key).joined, "key is not a player");
+        // landing on a free tile, the key can buy for alice
+        game.hPlace(alice, 13);
+        game.hLand(alice);
+        vm.prank(key);
+        game.buy();
+        assertEq(game.getTile(13).owner, alice);
+        // the key can never withdraw alice's money
+        vm.prank(key);
+        vm.expectRevert("balance");
+        game.withdraw(1);
+        _checkBooks();
+    }
+
+    function test_sessionExpiresAndCanEnd() public {
+        address key = address(0x5E55);
+        vm.prank(alice);
+        game.startSession(key, uint64(block.timestamp + 1 hours), "");
+        vm.warp(block.timestamp + 2 hours);
+        vm.prank(key);
+        vm.expectRevert("session expired");
+        game.roll();
+        vm.prank(alice);
+        game.startSession(key, uint64(block.timestamp + 1 hours), "");
+        vm.prank(alice);
+        game.endSession();
+        vm.prank(key);
+        vm.expectRevert("deposit first");
+        game.roll();
+    }
+
+    function test_sessionRules() public {
+        vm.prank(alice);
+        vm.expectRevert("key is a player");
+        game.startSession(bob, uint64(block.timestamp + 1 hours), "");
+        vm.prank(alice);
+        vm.expectRevert("expiry");
+        game.startSession(address(0x5E55), uint64(block.timestamp + 8 days), "");
+        vm.prank(alice);
+        game.startSession(address(0x5E55), uint64(block.timestamp + 1 hours), "");
+        vm.prank(bob);
+        vm.expectRevert("key taken");
+        game.startSession(address(0x5E55), uint64(block.timestamp + 1 hours), "");
+    }
+
+    function test_faucetDepositsStraightToTable() public {
+        TestUSDCFaucet f = new TestUSDCFaucet(usdc);
+        usdc.setMinter(address(f), true);
+        address dave = address(0xDA5E);
+        vm.prank(dave);
+        f.claimAndDeposit(IDepositFor(address(game)));
+        assertEq(game.getPlayer(dave).balance, 100e6);
+        vm.prank(dave);
+        vm.expectRevert(bytes("wait"));
+        f.claimAndDeposit(IDepositFor(address(game)));
     }
 
     function test_withdrawBlockedWhileInDebt() public {

@@ -92,6 +92,17 @@ contract StocksOver {
     uint256 private nonce;
     uint256 private locked = 1;
 
+    /// Quick Play: a browser-held session key may play moves (never deposit/withdraw) for its player.
+    struct Session {
+        address player;
+        uint64 expiry;
+    }
+
+    mapping(address => Session) public sessions; //    session key => player
+    mapping(address => address) public sessionKeyOf; // player => current session key
+    mapping(address => string) public nameOf; //        display names
+    uint64 public constant MAX_SESSION = 7 days;
+
     // ---------------------------------------------------------------- events
 
     event Deposited(address indexed player, uint256 amount);
@@ -111,6 +122,9 @@ contract StocksOver {
     event Busted(address indexed player, address indexed to, uint256 amount);
     event Passed(address indexed player, Pending what);
     event SeasonReset(uint256 indexed season, uint256 nextReset);
+    event SessionStarted(address indexed player, address indexed key, uint64 expiry);
+    event SessionEnded(address indexed player, address indexed key);
+    event NameSet(address indexed player, string name);
 
     // ---------------------------------------------------------------- setup
 
@@ -165,16 +179,76 @@ contract StocksOver {
     // ---------------------------------------------------------------- money in / out
 
     function deposit(uint256 amount) external lock {
+        _deposit(msg.sender, amount);
+    }
+
+    /// Deposit from the caller's USDC into `player`'s table balance (used by the testnet faucet).
+    function depositFor(address player, uint256 amount) external lock {
+        _deposit(player, amount);
+    }
+
+    function _deposit(address player, uint256 amount) internal {
         require(amount > 0, "amount");
+        require(sessions[player].player == address(0), "session key");
         usdc.transferFrom(msg.sender, address(this), amount);
-        Player storage p = players[msg.sender];
+        Player storage p = players[player];
         if (!p.joined) {
             p.joined = true;
-            playerList.push(msg.sender);
+            playerList.push(player);
         }
         p.balance += amount;
         p.out = false;
-        emit Deposited(msg.sender, amount);
+        emit Deposited(player, amount);
+    }
+
+    // ---------------------------------------------------------------- quick play (session keys)
+
+    /// Sign once: `key` (kept in the browser) may roll, buy, take over, fly, pass and settle for you until `expiry`.
+    /// It can never deposit or withdraw. ETH sent along is forwarded to the key to pay its gas.
+    function startSession(address key, uint64 expiry, string calldata name) external payable lock {
+        require(key != address(0) && key != msg.sender, "key");
+        require(sessions[msg.sender].player == address(0), "keys can't start sessions");
+        require(!players[key].joined, "key is a player");
+        require(sessions[key].player == address(0) || sessions[key].player == msg.sender, "key taken");
+        require(expiry > block.timestamp && expiry <= block.timestamp + MAX_SESSION, "expiry");
+        address old = sessionKeyOf[msg.sender];
+        if (old != address(0) && old != key) delete sessions[old];
+        sessions[key] = Session({player: msg.sender, expiry: expiry});
+        sessionKeyOf[msg.sender] = key;
+        emit SessionStarted(msg.sender, key, expiry);
+        if (bytes(name).length > 0) _setName(msg.sender, name);
+        if (msg.value > 0) {
+            (bool ok,) = payable(key).call{value: msg.value}("");
+            require(ok, "gas transfer");
+        }
+    }
+
+    /// Ends the session. Callable by the player or by the key itself.
+    function endSession() external {
+        address player = sessions[msg.sender].player != address(0) ? sessions[msg.sender].player : msg.sender;
+        address key = sessionKeyOf[player];
+        require(key != address(0), "no session");
+        delete sessions[key];
+        delete sessionKeyOf[player];
+        emit SessionEnded(player, key);
+    }
+
+    function setName(string calldata name) external {
+        _setName(_player(), name);
+    }
+
+    function _setName(address player, string calldata name) internal {
+        require(bytes(name).length <= 20, "name too long");
+        nameOf[player] = name;
+        emit NameSet(player, name);
+    }
+
+    /// The player this call acts for: the session's player if called by a live session key, else the caller.
+    function _player() internal view returns (address) {
+        Session memory s = sessions[msg.sender];
+        if (s.player != address(0) && s.expiry >= block.timestamp) return s.player;
+        require(s.player == address(0), "session expired");
+        return msg.sender;
     }
 
     function withdraw(uint256 amount) external lock {
@@ -209,13 +283,14 @@ contract StocksOver {
     // ---------------------------------------------------------------- playing
 
     function roll() external lock {
+        address me = _player();
         _maybeReset();
-        Player storage p = players[msg.sender];
+        Player storage p = players[me];
         require(p.joined, "deposit first");
         require(!p.out, "out: deposit again");
         require(p.pending != Pending.RentDebt && p.pending != Pending.BankDebt, "settle debt first");
         if (p.pending != Pending.None) {
-            emit Passed(msg.sender, p.pending);
+            emit Passed(me, p.pending);
             p.pending = Pending.None;
             p.creditor = address(0);
         }
@@ -231,12 +306,13 @@ contract StocksOver {
         uint8 d2 = uint8((r >> 16) % 6) + 1;
         uint8 from = p.pos;
         p.pos = uint8((uint256(from) + d1 + d2) % SQUARES);
-        emit Rolled(msg.sender, d1, d2, from, p.pos);
-        _land(msg.sender, 0);
+        emit Rolled(me, d1, d2, from, p.pos);
+        _land(me, 0);
     }
 
     function buy() external lock {
-        Player storage p = players[msg.sender];
+        address me = _player();
+        Player storage p = players[me];
         require(p.pending == Pending.Buy, "nothing to buy");
         Tile storage t = tiles[p.pendingTile];
         require(t.owner == address(0), "taken");
@@ -246,19 +322,20 @@ contract StocksOver {
         p.pending = Pending.None;
         usdc.approve(address(exchange), cost);
         uint256 got = exchange.buy(t.stock, cost);
-        t.owner = msg.sender;
+        t.owner = me;
         t.stockAmount = got;
         p.tilesOwned++;
-        emit Bought(msg.sender, p.pendingTile, cost, got);
+        emit Bought(me, p.pendingTile, cost, got);
     }
 
     function takeover() external lock {
-        Player storage p = players[msg.sender];
+        address me = _player();
+        Player storage p = players[me];
         require(p.pending == Pending.Takeover, "nothing to take over");
         uint8 idx = p.pendingTile;
         Tile storage t = tiles[idx];
         address prev = t.owner;
-        require(prev != address(0) && prev != msg.sender && prev == p.creditor, "owner changed");
+        require(prev != address(0) && prev != me && prev == p.creditor, "owner changed");
         uint256 cost = (t.price * TAKEOVER_BPS) / 10_000;
         uint256 toOwner = (t.price * OWNER_BPS) / 10_000;
         require(p.balance >= cost, "balance");
@@ -268,14 +345,15 @@ contract StocksOver {
         players[prev].balance += toOwner;
         players[prev].tilesOwned--;
         bank += cost - toOwner;
-        t.owner = msg.sender;
+        t.owner = me;
         t.price = cost;
         p.tilesOwned++;
-        emit TakenOver(msg.sender, prev, idx, cost, toOwner, cost - toOwner);
+        emit TakenOver(me, prev, idx, cost, toOwner, cost - toOwner);
     }
 
     function fly(uint8 target) external lock {
-        Player storage p = players[msg.sender];
+        address me = _player();
+        Player storage p = players[me];
         require(p.pending == Pending.Fly, "not on Fly Anywhere");
         require(target < SQUARES && kindOf(target) == Kind.Company, "company tiles only");
         require(p.balance >= FLY_COST, "balance");
@@ -284,76 +362,81 @@ contract StocksOver {
         p.pending = Pending.None;
         uint8 from = p.pos;
         p.pos = target;
-        emit Flew(msg.sender, target);
-        emit Moved(msg.sender, from, target, 255);
-        _land(msg.sender, 0);
+        emit Flew(me, target);
+        emit Moved(me, from, target, 255);
+        _land(me, 0);
     }
 
     function pass() external {
-        Player storage p = players[msg.sender];
+        address me = _player();
+        Player storage p = players[me];
         require(p.pending == Pending.Buy || p.pending == Pending.Takeover || p.pending == Pending.Fly, "nothing to pass");
-        emit Passed(msg.sender, p.pending);
+        emit Passed(me, p.pending);
         p.pending = Pending.None;
         p.creditor = address(0);
     }
 
     /// Could not pay rent: hand one of your tiles (your choice) to the owner you owe. That settles the rent.
     function settleRentWithTile(uint8 idx) external lock {
-        Player storage p = players[msg.sender];
+        address me = _player();
+        Player storage p = players[me];
         require(p.pending == Pending.RentDebt, "no rent debt");
         Tile storage t = tiles[idx];
-        require(t.owner == msg.sender, "not your tile");
+        require(t.owner == me, "not your tile");
         address creditor = p.creditor;
         t.owner = creditor;
         p.tilesOwned--;
         players[creditor].tilesOwned++;
         _clearDebt(p);
-        emit TileHandedOver(msg.sender, creditor, idx);
+        emit TileHandedOver(me, creditor, idx);
     }
 
     /// Could not pay a fine or wheel loss: sell one of your tiles (your choice) to the bank. The tile's stock is
     /// sold, the money covers the debt, the rest stays in your balance, and the tile becomes free for anyone.
     function settleBankDebtWithTile(uint8 idx) external lock {
-        Player storage p = players[msg.sender];
+        address me = _player();
+        Player storage p = players[me];
         require(p.pending == Pending.BankDebt, "no bank debt");
         Tile storage t = tiles[idx];
-        require(t.owner == msg.sender, "not your tile");
+        require(t.owner == me, "not your tile");
         uint256 proceeds = _releaseTile(idx);
         p.tilesOwned--;
         p.balance += proceeds;
-        emit TileSoldToBank(msg.sender, idx, proceeds);
+        emit TileSoldToBank(me, idx, proceeds);
         if (p.balance >= p.debt) {
             p.balance -= p.debt;
             bank += p.debt;
-            emit PaidBank(msg.sender, p.debt);
+            emit PaidBank(me, p.debt);
             _clearDebt(p);
         } else if (p.tilesOwned == 0) {
-            _bust(p, msg.sender, address(0));
+            _bust(p, me, address(0));
         }
     }
 
     /// Pay a pending rent or bank debt from your balance (for example after depositing more).
     function payDebt() external lock {
-        Player storage p = players[msg.sender];
+        address me = _player();
+        Player storage p = players[me];
         require(p.pending == Pending.RentDebt || p.pending == Pending.BankDebt, "no debt");
         require(p.balance >= p.debt, "balance");
         p.balance -= p.debt;
         if (p.pending == Pending.RentDebt) {
             players[p.creditor].balance += p.debt;
-            emit RentPaid(msg.sender, p.creditor, p.pendingTile, p.debt);
+            emit RentPaid(me, p.creditor, p.pendingTile, p.debt);
         } else {
             bank += p.debt;
-            emit PaidBank(msg.sender, p.debt);
+            emit PaidBank(me, p.debt);
         }
         _clearDebt(p);
     }
 
     /// A debt is pending but you no longer have any tiles (e.g. after a reset): pay what you have and go out.
     function settleWithoutTiles() external lock {
-        Player storage p = players[msg.sender];
+        address me = _player();
+        Player storage p = players[me];
         require(p.pending == Pending.RentDebt || p.pending == Pending.BankDebt, "no debt");
         require(p.tilesOwned == 0, "use a tile");
-        _bust(p, msg.sender, p.pending == Pending.RentDebt ? p.creditor : address(0));
+        _bust(p, me, p.pending == Pending.RentDebt ? p.creditor : address(0));
     }
 
     /// Anyone can trigger the Monday reset once it is due (roll() also triggers it).
@@ -555,6 +638,11 @@ contract StocksOver {
             addrs[i - offset] = playerList[i];
             ps[i - offset] = players[playerList[i]];
         }
+    }
+
+    function getNames(address[] calldata who) external view returns (string[] memory out) {
+        out = new string[](who.length);
+        for (uint256 i = 0; i < who.length; i++) out[i] = nameOf[who[i]];
     }
 
     function getPlayer(address who) external view returns (Player memory) {
