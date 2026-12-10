@@ -1,0 +1,149 @@
+// Wallet + contract access. Testnet only: Base Sepolia (84532) or a local anvil chain (31337).
+import {
+  createPublicClient, createWalletClient, custom, http, parseEventLogs, type Address, type Hash, type EIP1193Provider,
+} from 'viem';
+import { baseSepolia, foundry } from 'viem/chains';
+import { ABIS } from './generated/abis';
+import { DEPLOYMENTS } from './generated/deployments';
+
+const CHAIN_ID = Number(import.meta.env.VITE_CHAIN_ID ?? 84532);
+export const CHAIN = CHAIN_ID === 31337 ? foundry : baseSepolia;
+const RPC = import.meta.env.VITE_RPC_URL || (CHAIN_ID === 31337 ? 'http://127.0.0.1:8545' : 'https://sepolia.base.org');
+export const DEP = DEPLOYMENTS[String(CHAIN_ID)];
+export const EXPLORER = CHAIN_ID === 31337 ? '' : 'https://sepolia.basescan.org';
+
+export const pub = createPublicClient({ chain: CHAIN, transport: http(RPC), pollingInterval: 1000 });
+
+export type Tile = { stock: Address; basePrice: bigint; price: bigint; owner: Address; stockAmount: bigint };
+export type Player = {
+  joined: boolean; out: boolean; bonusRoll: boolean; pos: number; pending: number; pendingTile: number;
+  lastRoll: number; tilesOwned: number; balance: bigint; debt: bigint; creditor: Address;
+};
+export const PENDING = { None: 0, Buy: 1, Takeover: 2, Fly: 3, RentDebt: 4, BankDebt: 5 } as const;
+export const ZERO = '0x0000000000000000000000000000000000000000';
+
+// ------------------------------------------------------------------ wallet discovery (EIP-6963)
+type Info = { uuid: string; name: string; icon: string; rdns: string };
+export const wallets: { info: Info; provider: EIP1193Provider }[] = [];
+window.addEventListener('eip6963:announceProvider', (e: any) => {
+  if (!wallets.find(w => w.info.uuid === e.detail.info.uuid)) wallets.push(e.detail);
+});
+window.dispatchEvent(new Event('eip6963:requestProvider'));
+
+let provider: EIP1193Provider | null = null;
+export let account: Address | null = null;
+let wallet: ReturnType<typeof createWalletClient> | null = null;
+
+export async function connect(p?: EIP1193Provider): Promise<Address> {
+  provider = p ?? wallets[0]?.provider ?? (window as any).ethereum ?? null;
+  if (!provider) throw new Error('No wallet found. Install Coinbase Wallet or MetaMask.');
+  const accs = (await provider.request({ method: 'eth_requestAccounts' })) as Address[];
+  account = accs[0];
+  wallet = createWalletClient({ account, chain: CHAIN, transport: custom(provider) });
+  await ensureChain();
+  provider.on?.('accountsChanged', (a: any) => { account = a[0] ?? null; location.reload(); });
+  provider.on?.('chainChanged', () => location.reload());
+  localStorage.setItem('so.connected', '1');
+  return account;
+}
+
+async function ensureChain() {
+  const id = Number(await provider!.request({ method: 'eth_chainId' }));
+  if (id === CHAIN.id) return;
+  const hex = ('0x' + CHAIN.id.toString(16)) as `0x${string}`;
+  try {
+    await provider!.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: hex }] });
+  } catch (e: any) {
+    if (e?.code !== 4902 && e?.cause?.code !== 4902) throw e;
+    await provider!.request({
+      method: 'wallet_addEthereumChain',
+      params: [{ chainId: hex, chainName: CHAIN.name, rpcUrls: [RPC], nativeCurrency: CHAIN.nativeCurrency, blockExplorerUrls: EXPLORER ? [EXPLORER] : undefined }],
+    });
+  }
+}
+
+export function disconnect() {
+  localStorage.removeItem('so.connected');
+  account = null;
+  wallet = null;
+}
+
+// ------------------------------------------------------------------ reads
+const game = { address: DEP?.game, abi: ABIS.game } as const;
+
+export async function readBoard(): Promise<Tile[]> {
+  return (await pub.readContract({ ...game, functionName: 'getBoard' })) as unknown as Tile[];
+}
+
+export async function readPlayers(): Promise<{ addr: Address; p: Player }[]> {
+  const [addrs, ps] = (await pub.readContract({ ...game, functionName: 'getPlayers', args: [0n, 200n] })) as unknown as [Address[], Player[]];
+  return addrs.map((a, i) => ({ addr: a, p: ps[i] }));
+}
+
+export async function readGlobals() {
+  const [bank, cooldown, seasonEnd, season] = await Promise.all(
+    (['bank', 'rollCooldown', 'seasonEnd', 'season'] as const).map(f => pub.readContract({ ...game, functionName: f }) as Promise<bigint>),
+  );
+  return { bank, cooldown: Number(cooldown), seasonEnd: Number(seasonEnd), season: Number(season) };
+}
+
+export async function readWallet(a: Address) {
+  const [usdc, allowance, eth, lastClaim] = await Promise.all([
+    pub.readContract({ address: DEP.usdc, abi: ABIS.erc20, functionName: 'balanceOf', args: [a] }) as Promise<bigint>,
+    pub.readContract({ address: DEP.usdc, abi: ABIS.erc20, functionName: 'allowance', args: [a, DEP.game] }) as Promise<bigint>,
+    pub.getBalance({ address: a }),
+    pub.readContract({ address: DEP.faucet, abi: ABIS.faucet, functionName: 'lastClaim', args: [a] }) as Promise<bigint>,
+  ]);
+  return { usdc, allowance, eth, lastClaim: Number(lastClaim) };
+}
+
+/** balanceOf for a test stock token held directly in the wallet (after a Monday reset) */
+export async function readStockBalances(a: Address): Promise<bigint[]> {
+  return Promise.all(DEP.stocks.map(s => pub.readContract({ address: s, abi: ABIS.erc20, functionName: 'balanceOf', args: [a] }) as Promise<bigint>));
+}
+
+// ------------------------------------------------------------------ writes
+async function send(address: Address, abi: any, functionName: string, args: any[] = []) {
+  if (!wallet || !account) throw new Error('Connect your wallet first.');
+  await ensureChain();
+  // Simulate against the pending block (the latest block's clock can lag behind the roll cooldown).
+  const { request } = await pub.simulateContract({ address, abi, functionName, args, account, blockTag: 'pending' } as any);
+  // Dice and cards are random per block, so the real path can cost more gas than the estimate: add headroom.
+  const est = await pub.estimateGas({ ...(request as any), account, blockTag: 'pending' } as any).catch(() => 300_000n);
+  const gas = (est * 3n) / 2n + 250_000n;
+  const hash: Hash = await wallet.writeContract({ ...(request as any), gas });
+  const receipt = await pub.waitForTransactionReceipt({ hash });
+  if (receipt.status !== 'success') throw new Error('Transaction failed');
+  return { hash, logs: parseEventLogs({ abi: ABIS.game, logs: receipt.logs }) as any[] };
+}
+
+export const tx = {
+  roll: () => send(DEP.game, ABIS.game, 'roll'),
+  buy: () => send(DEP.game, ABIS.game, 'buy'),
+  takeover: () => send(DEP.game, ABIS.game, 'takeover'),
+  pass: () => send(DEP.game, ABIS.game, 'pass'),
+  fly: (sq: number) => send(DEP.game, ABIS.game, 'fly', [sq]),
+  settleRent: (sq: number) => send(DEP.game, ABIS.game, 'settleRentWithTile', [sq]),
+  settleBank: (sq: number) => send(DEP.game, ABIS.game, 'settleBankDebtWithTile', [sq]),
+  settleNoTiles: () => send(DEP.game, ABIS.game, 'settleWithoutTiles'),
+  deposit: (amt: bigint) => send(DEP.game, ABIS.game, 'deposit', [amt]),
+  withdraw: (amt: bigint) => send(DEP.game, ABIS.game, 'withdraw', [amt]),
+  approve: (amt: bigint) => send(DEP.usdc, ABIS.erc20, 'approve', [DEP.game, amt]),
+  faucet: () => send(DEP.faucet, ABIS.faucet, 'claim'),
+  resetSeason: () => send(DEP.game, ABIS.game, 'resetSeason'),
+};
+
+// ------------------------------------------------------------------ activity feed
+export async function recentEvents(fromBlock: bigint) {
+  const logs = await pub.getContractEvents({ ...game, fromBlock });
+  return logs as any[];
+}
+
+/** Friendly message from a viem error */
+export function errText(e: any): string {
+  const m = e?.shortMessage || e?.message || String(e);
+  const reason = e?.cause?.reason || e?.cause?.data?.args?.[0];
+  if (/User rejected|denied/i.test(m)) return 'You cancelled it in your wallet.';
+  if (reason) return reason;
+  return m.split('\n')[0].slice(0, 160);
+}
