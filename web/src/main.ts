@@ -267,6 +267,7 @@ function drawHeader() {
       <button class="hbtn ghost" data-h="disconnect" title="disconnect">⏏</button>`;
   }
   h.querySelectorAll<HTMLElement>('[data-h]').forEach(b => (b.onclick = () => headerAct(b.dataset.h!)));
+  fit();
 }
 const NOTE = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>';
 const SPEAKER = (on: boolean) => `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z"/>${on ? '<path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>' : '<path d="M17 9l5 6M22 9l-5 6"/>'}</svg>`;
@@ -542,7 +543,7 @@ async function quickPlayModal(fromChip = false): Promise<boolean> {
     sfx.good(); toast('⚡ Quick Play is on. No more wallet pop-ups!');
     setStatus('Quick Play is on. Roll away!');
     return true;
-  } catch (e) { setStatus(errText(e)); sfx.bad(); return false; }
+  } catch (e) { setStatus(errText(e)); toast(esc(errText(e)), '#FF8A7A'); sfx.bad(); return false; }
   finally { st.busy = false; await refresh(true).catch(() => {}); }
 }
 
@@ -643,6 +644,7 @@ async function act(a: string, arg?: number, text?: string) {
     clearInterval(rattleTimer);
     setDice(st.dice, false);
     setStatus(errText(e));
+    toast(esc(errText(e)), '#FF8A7A');
     sfx.bad();
   } finally {
     st.busy = false;
@@ -812,10 +814,17 @@ async function gate(): Promise<boolean> {
 
 function fit() {
   const el = $('stage');
-  const sc = Math.min(1, (innerWidth - 16) / 1320, (innerHeight - 66) / 960);
-  el.style.transform = `scale(${Math.max(sc, 0.3)})`;
-  el.style.marginBottom = `${960 * sc - 960 + 8}px`;
-  el.style.marginLeft = `${Math.max(0, (innerWidth - 1320 * sc) / 2)}px`;
+  const hdr = (document.querySelector('.top') as HTMLElement)?.offsetHeight ?? 54;
+  // Tall/narrow screens (phones, portrait tablets): board on top, players below, sized to the width.
+  const portrait = innerWidth < 900 || innerHeight > innerWidth * 1.15;
+  el.classList.toggle('portrait', portrait);
+  document.body.classList.toggle('narrow', innerWidth < 760);
+  const W = portrait ? 920 : 1320, H = portrait ? 1560 : 960;
+  const sc = portrait ? Math.min(1, (innerWidth - 8) / W) : Math.max(0.3, Math.min(1, (innerWidth - 16) / W, (innerHeight - hdr - 12) / H));
+  el.style.transform = `scale(${sc})`;
+  el.style.marginBottom = `${H * sc - H + 8}px`;
+  el.style.marginLeft = `${Math.max(0, (innerWidth - W * sc) / 2)}px`;
+  (document.getElementById('toasts') as HTMLElement).style.top = `${hdr + 8}px`;
 }
 addEventListener('resize', fit);
 

@@ -11,7 +11,7 @@ const exe = () => { const d = path.join(os.homedir(), '.cache/ms-playwright'); c
 
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROME || exe(), args: ['--autoplay-policy=no-user-gesture-required'] });
-  const p = await b.newPage({ viewport: { width: 1440, height: 1000 } });
+  const p = await b.newPage({ viewport: { width: +(process.env.VW || 1440), height: +(process.env.VH || 1000) }, isMobile: !!process.env.MOBILE, hasTouch: !!process.env.MOBILE });
   const errs = [];
   p.on('pageerror', e => errs.push('pageerror: ' + e.message));
   p.on('console', m => { if (m.type() === 'error' && !/fonts|favicon|api\/geo|404/.test(m.text())) errs.push('console: ' + m.text()); });

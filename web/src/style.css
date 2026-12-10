@@ -175,3 +175,21 @@ a { color: #FFF07A }
 .toast b { font-weight: 400 }
 .toast.out { opacity: 0; transform: translateY(-10px); transition: all .5s }
 @keyframes tin { from { opacity: 0; transform: translateY(-14px) scale(.95) } }
+
+/* ================= responsive: phones + portrait ================= */
+.stage.portrait { width: 920px; height: 1560px }
+.stage.portrait .board { left: 20px; top: 20px }
+.stage.portrait .side { left: 20px; top: 930px; width: 880px; height: 610px; font-size: 1.15em }
+.top { flex-wrap: wrap; height: auto; min-height: 54px; row-gap: 6px }
+.wallet { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px }
+.modal > * { max-width: min(560px, 94vw); max-height: 92vh; overflow-y: auto }
+body.narrow .top { padding: 6px 8px; gap: 6px }
+body.narrow .logo { font-size: 20px }
+body.narrow .tag, body.narrow .net { display: none }
+body.narrow .wallet { margin-left: 0; width: 100%; justify-content: center; gap: 5px }
+body.narrow .hbtn { padding: 5px 9px; font-size: 14px }
+body.narrow .chip { padding: 3px 8px; font-size: 14px }
+body.narrow .sbtn { width: 30px; height: 30px }
+body.narrow .tbl { font-size: 14px } body.narrow .tbl b { font-size: 18px }
+body.narrow .addr { font-size: 14px; padding: 2px 6px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+body.narrow .btns .btn { font-size: 17px }

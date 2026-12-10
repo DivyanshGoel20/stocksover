@@ -118,7 +118,7 @@ export async function readNames(addrs: Address[]): Promise<string[]> {
 export let session: null | { account: ReturnType<typeof privateKeyToAccount>; expiry: number } = null;
 let sessionWallet: ReturnType<typeof createWalletClient> | null = null;
 const skey = () => `so.sk.${CHAIN_ID}.${account!.toLowerCase()}`;
-export const SESSION_GAS = CHAIN_ID === 31337 ? 0n : parseEther('0.0005');
+export const SESSION_GAS = CHAIN_ID === 31337 ? 0n : parseEther('0.00015');
 
 export async function loadSession() {
   session = null; sessionWallet = null;
@@ -153,13 +153,24 @@ export async function sessionGasLeft(): Promise<bigint> {
 }
 
 // ------------------------------------------------------------------ writes
+/** New players have no test ETH for gas: ask the hosted drip for a tiny top-up (testnet only). */
+async function ensureGas(value: bigint) {
+  if (CHAIN_ID === 31337 || !account) return;
+  const need = value + parseEther('0.00003');
+  if ((await pub.getBalance({ address: account })) >= need) return;
+  const r = await fetch('/api/drip', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: account }) })
+    .then(r => r.json()).catch(() => ({ error: 'gas helper unreachable' }));
+  if (r?.error) throw new Error(`No Base Sepolia ETH for gas (${r.error}). Grab some free at a Base Sepolia faucet and try again.`);
+  for (let i = 0; i < 10 && (await pub.getBalance({ address: account })) < need; i++) await new Promise(res => setTimeout(res, 1000));
+}
+
 async function send(address: Address, abi: any, functionName: string, args: any[] = [], value = 0n, quick = true) {
   if (!wallet || !account) throw new Error('Connect your wallet first.');
   // Game moves go through the Quick Play key when it is on: no wallet pop-up.
   const useSession = quick && session && sessionWallet && session.expiry > Date.now() / 1000 + 10;
   const from: any = useSession ? session!.account : account;
   const client: any = useSession ? sessionWallet : wallet;
-  if (!useSession) await ensureChain();
+  if (!useSession) { await ensureChain(); await ensureGas(value); }
   // Simulate against the pending block (the latest block's clock can lag behind the roll cooldown).
   const { request } = await pub.simulateContract({ address, abi, functionName, args, account: from, value, blockTag: 'pending' } as any);
   // Dice and cards are random per block, so the real path can cost more gas than the estimate: add headroom.
