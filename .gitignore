@@ -8,3 +8,5 @@ contracts/lib/
 !.env.example
 *.key
 dist/
+.anvil-state.json
+.bots.log

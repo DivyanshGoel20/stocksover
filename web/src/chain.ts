@@ -41,6 +41,8 @@ export async function connect(p?: EIP1193Provider): Promise<Address> {
   account = accs[0];
   wallet = createWalletClient({ account, chain: CHAIN, transport: custom(provider) });
   await ensureChain();
+  // Local test chain only: give the connected wallet free test ETH for gas.
+  if (CHAIN_ID === 31337) await pub.request({ method: 'anvil_setBalance' as any, params: [account, '0x56BC75E2D63100000'] as any }).catch(() => {});
   provider.on?.('accountsChanged', (a: any) => { account = a[0] ?? null; location.reload(); });
   provider.on?.('chainChanged', () => location.reload());
   localStorage.setItem('so.connected', '1');
