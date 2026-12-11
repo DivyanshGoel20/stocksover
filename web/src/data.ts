@@ -27,7 +27,7 @@ export const GROUP_ICON = ['popcorn', 'plane', 'bank', 'tv', 'rocket', 'box', 'p
 /** ticker, company, USD price of one share on Base (2026-12-09) */
 export const COMPANIES: [string, string, number][] = [['AMC','AMC Entertainment',3.28],['HIMS','Hims & Hers',14.09],['GME','GameStop',23.94],['AAL','American Airlines',11.58],['RIVN','Rivian',11.92],['UBER','Uber',61.30],['SOFI','SoFi',13.09],['PYPL','PayPal',57.29],['HOOD','Robinhood',70.68],['SONY','Sony',26.37],['NFLX','Netflix',59.15],['KO','Coca-Cola',97.35],['ANT','Anthropic',115.23],['NVDA','NVIDIA',131.21],['SPCX','SpaceX',133.58],['AMZN','Amazon',258.49],['GOOGL','Alphabet',283.43],['MCD',"McDonald's",284.57],['AAPL','Apple',353.08],['TSLA','Tesla',357.59],['AMD','AMD',413.24],['MSFT','Microsoft',464.32],['META','Meta',657.02],['LLY','Eli Lilly',1422.63]];
 export const SPECIAL: Record<number, {t: string; sub: string; ic: string; rule: string}> = {
-  0: { t: 'START', sub: 'begin here', ic: 'bell', rule: 'Everyone starts here. Nothing happens.' },
+  0: { t: 'START', sub: 'collect $0.50', ic: 'bell', rule: 'Everyone starts here. Collect $0.50 from the bank every time you pass or land on it.' },
   8: { t: 'MARKET WHEEL', sub: 'spin: +$1 to −$1', ic: 'wheel', rule: 'Spin the Market Wheel: +$1, +$0.50, +$0.25, $0, −$0.25, −$0.50 or −$1, paid instantly between you and the bank.' },
   16: { t: 'SAFE / REST', sub: 'nothing happens', ic: 'moon', rule: 'A safe square. Nothing happens, nothing to pay.' },
   24: { t: 'FLY ANYWHERE', sub: 'pay $0.25 or stay', ic: 'fly', rule: 'Pay $0.25 and fly to any company tile, or stay and do nothing. No flying to corners or Rumor squares.' },
@@ -39,7 +39,7 @@ export const CARDS = [
   { t: 'SEC Fine', d: (v: string) => `You pay the bank ${v}.` },
   { t: 'Surprise Dividend', d: (v: string) => `The bank pays you $0.10 for every tile you own: ${v}.` },
   { t: 'Upkeep Bill', d: (v: string) => `You pay the bank $0.10 for every tile you own: ${v}.` },
-  { t: 'Opening Bell', d: () => 'Go straight to START.' },
+  { t: 'Opening Bell', d: () => 'Go straight to START and collect $0.50.' },
   { t: 'Bull Market', d: (v: string) => `Move forward ${v} squares.` },
   { t: 'Bear Market', d: (v: string) => `Move back ${v} squares.` },
   { t: 'Double Down', d: () => 'Roll again right now, no waiting.' },

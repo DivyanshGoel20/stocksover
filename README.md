@@ -18,7 +18,9 @@ All addresses: `contracts/deployments/84532.json`.
 
 - Deposit USDC to the table, roll two dice, move around 32 squares.
 - **Company tile, nobody owns it:** buy it for the tile price. That money buys the company's stock, held inside the tile.
-- **Someone owns it:** pay them 10% of the tile price as rent. Then you may **take it over** for 120% of the price: the owner gets 110% back, the bank keeps 10%, and the tile's price becomes 1.2 times what it was.
+- **Someone owns it:** pay them 10% of the tile price as rent. Then you may **take it over** for 120% of the price: 100% buys fresh stock for you inside the tile, the old owner keeps the stock they bought plus 10% in cash, and the bank keeps 10%. A tile always holds stock worth its price, so nobody is left holding an inflated tile.
+- **Fair dice:** a roll is sent first and shown one block later, using the hash of the block the roll landed in. Nobody can know the result when rolling, so bots can't cancel bad rolls. Unshown rolls expire after 256 blocks.
+- **30 rolls a day** per player (Double Down rolls are free), refilled at midnight UTC. **Passing or landing on START pays $0.50** from the bank.
 - **RUMOR:** draw one of 8 cards: Hot Tip (+$0.50), SEC Fine (−$0.50), Surprise Dividend (+$0.10 per tile), Upkeep Bill (−$0.10 per tile), Opening Bell (go to START), Bull Market (forward 1–6), Bear Market (back 1–6), Double Down (roll again).
 - **MARKET WHEEL:** +$1, +$0.50, +$0.25, $0, −$0.25, −$0.50 or −$1, settled with the bank.
 - **FLY ANYWHERE:** pay $0.25 and fly to any company tile, or stay for free.

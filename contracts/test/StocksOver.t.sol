@@ -89,6 +89,16 @@ contract StocksOverTest is Test {
         game.buy();
     }
 
+    /// Commit a roll, seal the block with a chosen hash, reveal it.
+    function _rollReveal(address who, bytes32 h) internal {
+        vm.prank(who);
+        game.roll();
+        uint256 b = block.number;
+        vm.setBlockhash(b, h);
+        vm.roll(b + 1);
+        game.reveal(who);
+    }
+
     /// Sum of player balances + bank must equal the USDC held by the game (stock purchases leave it).
     function _checkBooks() internal view {
         uint256 sum = game.bank();
@@ -140,24 +150,28 @@ contract StocksOverTest is Test {
         assertEq(uint8(game.getPlayer(bob).pending), uint8(StocksOver.Pending.Takeover));
 
         uint256 bankBefore = game.bank();
+        uint256 aliceStock = game.getTile(18).stockAmount;
         vm.prank(bob);
         game.takeover();
         StocksOver.Tile memory t = game.getTile(18);
         assertEq(t.owner, bob);
-        assertEq(t.price, 9.6e6, "price x1.2");
-        assertEq(_bal(bob), 50e6 - 0.8e6 - 9.6e6);
-        assertEq(_bal(alice), 42e6 + 0.8e6 + 8.8e6, "owner gets price + 10%");
+        assertEq(t.price, 8e6, "price stays: it always matches the stock inside");
+        assertEq(t.stockAmount, 8e6 * 1e8 / 100e6, "bob's money bought fresh stock");
+        assertEq(_bal(bob), 50e6 - 0.8e6 - 9.6e6, "takeover costs 120%");
+        assertEq(_bal(alice), 42e6 + 0.8e6 + 0.8e6, "alice gets 10% in cash");
+        assertEq(stocks[13].balanceOf(alice), aliceStock, "and walks away with her stock");
         assertEq(game.bank() - bankBefore, 0.8e6, "bank keeps 10%");
         assertEq(game.getPlayer(alice).tilesOwned, 0);
         assertEq(game.getPlayer(bob).tilesOwned, 1);
         _checkBooks();
 
-        // second takeover compounds: 9.6 -> 11.52
+        // second takeover: bob leaves with his stock + 10%
         game.hPlace(carol, 18);
         game.hLand(carol);
         vm.prank(carol);
         game.takeover();
-        assertEq(game.getTile(18).price, 11.52e6);
+        assertEq(game.getTile(18).price, 8e6);
+        assertEq(stocks[13].balanceOf(bob), 8e6 * 1e8 / 100e6);
         _checkBooks();
     }
 
@@ -326,8 +340,7 @@ contract StocksOverTest is Test {
 
     function test_rollMovesAndCooldown() public {
         game.setRollCooldown(30);
-        vm.prank(alice);
-        game.roll();
+        _rollReveal(alice, keccak256("a"));
         uint8 pos = game.getPlayer(alice).pos;
         assertGe(pos, 2);
         assertLe(pos, 12);
@@ -335,8 +348,70 @@ contract StocksOverTest is Test {
         vm.expectRevert("cooldown");
         game.roll();
         vm.warp(block.timestamp + 30);
+        _rollReveal(alice, keccak256("b"));
+    }
+
+    function test_rollIsCommitThenReveal() public {
         vm.prank(alice);
         game.roll();
+        assertEq(game.getPlayer(alice).pos, 0, "nothing moves on commit");
+        vm.expectRevert("wait a block");
+        game.reveal(alice);
+        vm.prank(alice);
+        vm.expectRevert("reveal first");
+        game.roll();
+        vm.prank(alice);
+        vm.expectRevert("roll in progress");
+        game.withdraw(1); // can't run away from a bad roll
+        uint256 b = block.number;
+        vm.setBlockhash(b, keccak256("x"));
+        vm.roll(b + 1);
+        vm.prank(carol); // anyone can reveal
+        game.reveal(alice);
+        assertGt(game.getPlayer(alice).pos, 0);
+        assertEq(game.getPlayer(alice).rollBlock, 0);
+    }
+
+    function test_unrevealedRollIsForfeited() public {
+        vm.prank(alice);
+        game.roll();
+        vm.roll(block.number + 300);
+        game.reveal(alice);
+        assertEq(game.getPlayer(alice).pos, 0, "no move");
+        assertEq(game.rollsLeft(alice), 29, "roll used up");
+    }
+
+    function test_dailyRollEnergy() public {
+        uint256 i;
+        while (game.rollsLeft(alice) > 0 || game.getPlayer(alice).bonusRoll) {
+            if (game.getPlayer(alice).pending == StocksOver.Pending.RentDebt) {
+                vm.prank(alice);
+                game.payDebt();
+            }
+            _rollReveal(alice, keccak256(abi.encode(i++)));
+        }
+        assertGe(i, 30);
+        if (game.getPlayer(alice).pending == StocksOver.Pending.RentDebt) {
+            vm.prank(alice);
+            game.payDebt();
+        }
+        vm.prank(alice);
+        vm.expectRevert("no rolls left today");
+        game.roll();
+        vm.warp(block.timestamp + 1 days);
+        assertEq(game.rollsLeft(alice), 30, "refills each UTC day");
+    }
+
+    function test_salaryForPassingStart() public {
+        game.hPlace(alice, 31); // any roll of 2..12 passes START
+        vm.prank(alice);
+        game.roll();
+        vm.setBlockhash(block.number, keccak256("s"));
+        vm.roll(block.number + 1);
+        vm.expectEmit(true, false, false, true);
+        emit StocksOver.Salary(alice, 0.5e6);
+        game.reveal(alice);
+        _checkBooks();
     }
 
     function test_manyRandomRollsKeepBooks() public {
@@ -359,8 +434,13 @@ contract StocksOverTest is Test {
                 game.takeover();
             } else if (p.pending == StocksOver.Pending.Fly && p.balance >= 0.25e6) {
                 game.fly(uint8(1 + (i % 3)));
-            } else {
+            } else if (game.rollsLeft(who) > 0 || p.bonusRoll) {
                 game.roll();
+                vm.stopPrank();
+                vm.setBlockhash(block.number, keccak256(abi.encode("h", i)));
+                vm.roll(block.number + 1);
+                vm.startPrank(who);
+                game.reveal(who);
             }
             vm.stopPrank();
             _checkBooks();

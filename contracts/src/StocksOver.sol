@@ -14,7 +14,9 @@ interface IERC20Like {
 /// @notice One shared 32-square board. Players deposit USDC, roll two dice whenever their cooldown allows,
 /// buy company tiles (the money buys that company's stock, held by the tile), pay rent to owners, take tiles
 /// over for +20%, draw Rumor cards, spin the Market Wheel and fly anywhere. Tiles reset every Monday.
-/// @dev Dice use block.prevrandao, which is fine for a testnet game but can be influenced by block builders.
+/// @dev Fair dice: roll() only commits. The result comes from the hash of the block the roll landed in, which
+/// nobody knows when the roll is sent, and is applied by reveal() (callable by anyone) from the next block on.
+/// A roll that is not revealed within 256 blocks is forfeited, so a bot cannot wait for a better outcome.
 contract StocksOver {
     // ---------------------------------------------------------------- board
 
@@ -56,6 +58,9 @@ contract StocksOver {
         uint256 balance; //    USDC available to play with
         uint256 debt; //       amount owed while pending is RentDebt/BankDebt
         address creditor; //   tile owner owed rent while pending is RentDebt
+        uint64 rollBlock; //   block of a committed roll waiting for reveal (0 = none)
+        uint32 rollDay; //     UTC day of rollsToday
+        uint16 rollsToday; //  rolls used today (DAILY_ROLLS per day)
     }
 
     uint8 public constant SQUARES = 32;
@@ -66,6 +71,9 @@ contract StocksOver {
     uint256 public constant CARD_CASH = 500_000; //    Hot Tip / SEC Fine: $0.50
     uint256 public constant PER_TILE = 100_000; //     Surprise Dividend / Upkeep Bill: $0.10 per tile owned
     uint8 public constant MAX_CHAIN = 3; //            Bull/Bear Market can chain into another Rumor at most 3 times
+    uint16 public constant DAILY_ROLLS = 30; //        roll energy per player per UTC day (Double Down rolls are free)
+    uint256 public constant SALARY = 500_000; //       $0.50 from the bank for passing or landing on START
+    uint256 public constant REVEAL_WINDOW = 256; //    blocks; older rolls are forfeited
 
     // Rumor cards
     uint8 public constant CARD_HOT_TIP = 0;
@@ -90,6 +98,7 @@ contract StocksOver {
     uint256 public seasonEnd; //     when the board resets (next Monday 00:00 UTC)
     uint256 public season;
     uint256 private nonce;
+    bytes32 private seed; // randomness for the roll being revealed
     uint256 private locked = 1;
 
     /// Quick Play: a browser-held session key may play moves (never deposit/withdraw) for its player.
@@ -112,6 +121,10 @@ contract StocksOver {
     event Bought(address indexed player, uint8 indexed tile, uint256 price, uint256 stockAmount);
     event RentPaid(address indexed player, address indexed owner, uint8 indexed tile, uint256 amount);
     event TakenOver(address indexed player, address indexed previousOwner, uint8 indexed tile, uint256 paid, uint256 toOwner, uint256 toBank);
+    event StockPaidOut(address indexed owner, uint8 indexed tile, address stock, uint256 amount);
+    event RollCommitted(address indexed player, uint64 blockNumber);
+    event RollForfeited(address indexed player, uint64 blockNumber);
+    event Salary(address indexed player, uint256 amount);
     event CardDrawn(address indexed player, uint8 card, uint256 value);
     event WheelSpun(address indexed player, uint8 slot, int256 amount);
     event Flew(address indexed player, uint8 to);
@@ -254,6 +267,7 @@ contract StocksOver {
     function withdraw(uint256 amount) external lock {
         Player storage p = players[msg.sender];
         require(p.pending != Pending.RentDebt && p.pending != Pending.BankDebt, "settle debt first");
+        require(p.rollBlock == 0, "roll in progress");
         require(p.balance >= amount, "balance");
         p.balance -= amount;
         usdc.transfer(msg.sender, amount);
@@ -282,12 +296,14 @@ contract StocksOver {
 
     // ---------------------------------------------------------------- playing
 
+    /// Step 1 of a roll: uses one roll of today's energy and commits to this block. The dice are not known yet.
     function roll() external lock {
         address me = _player();
         _maybeReset();
         Player storage p = players[me];
         require(p.joined, "deposit first");
         require(!p.out, "out: deposit again");
+        require(p.rollBlock == 0, "reveal first");
         require(p.pending != Pending.RentDebt && p.pending != Pending.BankDebt, "settle debt first");
         if (p.pending != Pending.None) {
             emit Passed(me, p.pending);
@@ -298,16 +314,50 @@ contract StocksOver {
             p.bonusRoll = false;
         } else {
             require(block.timestamp >= uint256(p.lastRoll) + rollCooldown, "cooldown");
+            uint32 day = uint32(block.timestamp / 1 days);
+            if (p.rollDay != day) {
+                p.rollDay = day;
+                p.rollsToday = 0;
+            }
+            require(p.rollsToday < DAILY_ROLLS, "no rolls left today");
+            p.rollsToday++;
         }
         p.lastRoll = uint40(block.timestamp);
+        p.rollBlock = uint64(block.number);
+        emit RollCommitted(me, uint64(block.number));
+    }
 
+    /// Step 2: applies a committed roll once its block is sealed. Anyone may call it for anyone.
+    function reveal(address player) external lock {
+        _maybeReset();
+        Player storage p = players[player];
+        uint64 rb = p.rollBlock;
+        require(rb != 0, "no roll");
+        require(block.number > rb, "wait a block");
+        p.rollBlock = 0;
+        bytes32 h = blockhash(rb);
+        if (h == bytes32(0) || block.number - rb > REVEAL_WINDOW) {
+            emit RollForfeited(player, rb);
+            return;
+        }
+        seed = keccak256(abi.encode(h, player, rb));
         uint256 r = _rand();
         uint8 d1 = uint8(r % 6) + 1;
         uint8 d2 = uint8((r >> 16) % 6) + 1;
         uint8 from = p.pos;
-        p.pos = uint8((uint256(from) + d1 + d2) % SQUARES);
-        emit Rolled(me, d1, d2, from, p.pos);
-        _land(me, 0);
+        uint256 to = uint256(from) + d1 + d2;
+        p.pos = uint8(to % SQUARES);
+        emit Rolled(player, d1, d2, from, p.pos);
+        if (to >= SQUARES) _paySalary(p, player);
+        _land(player, 0);
+    }
+
+    function _paySalary(Player storage p, address who) internal {
+        uint256 pay = SALARY > bank ? bank : SALARY;
+        if (pay == 0) return;
+        bank -= pay;
+        p.balance += pay;
+        emit Salary(who, pay);
     }
 
     function buy() external lock {
@@ -328,6 +378,9 @@ contract StocksOver {
         emit Bought(me, p.pendingTile, cost, got);
     }
 
+    /// Take the tile over for 120% of its price. The previous owner walks away with the stock they bought plus 10%
+    /// of the price in cash, the bank keeps 10%, and the remaining 100% buys fresh stock for you inside the tile.
+    /// So every owner always holds stock worth what the tile cost, and nobody is left holding an inflated tile.
     function takeover() external lock {
         address me = _player();
         Player storage p = players[me];
@@ -336,19 +389,26 @@ contract StocksOver {
         Tile storage t = tiles[idx];
         address prev = t.owner;
         require(prev != address(0) && prev != me && prev == p.creditor, "owner changed");
-        uint256 cost = (t.price * TAKEOVER_BPS) / 10_000;
-        uint256 toOwner = (t.price * OWNER_BPS) / 10_000;
+        uint256 price = t.price;
+        uint256 cost = (price * TAKEOVER_BPS) / 10_000;
+        uint256 premium = (price * (OWNER_BPS - 10_000)) / 10_000;
         require(p.balance >= cost, "balance");
         p.balance -= cost;
         p.pending = Pending.None;
         p.creditor = address(0);
-        players[prev].balance += toOwner;
+        // previous owner: their stock + 10%
+        uint256 oldAmt = t.stockAmount;
+        if (oldAmt > 0) IERC20Like(t.stock).transfer(prev, oldAmt);
+        emit StockPaidOut(prev, idx, t.stock, oldAmt);
+        players[prev].balance += premium;
         players[prev].tilesOwned--;
-        bank += cost - toOwner;
+        bank += cost - price - premium;
+        // new owner: the price buys fresh stock
+        usdc.approve(address(exchange), price);
+        t.stockAmount = exchange.buy(t.stock, price);
         t.owner = me;
-        t.price = cost;
         p.tilesOwned++;
-        emit TakenOver(me, prev, idx, cost, toOwner, cost - toOwner);
+        emit TakenOver(me, prev, idx, cost, premium, cost - price - premium);
     }
 
     function fly(uint8 target) external lock {
@@ -508,12 +568,14 @@ contract StocksOver {
             uint8 from = p.pos;
             p.pos = 0;
             emit Moved(who, from, 0, card);
+            _paySalary(p, who);
         } else if (card == CARD_BULL || card == CARD_BEAR) {
             uint8 steps = uint8((r >> 16) % 6) + 1;
             emit CardDrawn(who, card, steps);
             uint8 from = p.pos;
             p.pos = card == CARD_BULL ? uint8((uint256(from) + steps) % SQUARES) : uint8((uint256(from) + SQUARES - steps) % SQUARES);
             emit Moved(who, from, p.pos, card);
+            if (card == CARD_BULL && uint256(from) + steps >= SQUARES) _paySalary(p, who);
             _land(who, depth + 1);
         } else {
             emit CardDrawn(who, card, 0);
@@ -610,7 +672,7 @@ contract StocksOver {
     }
 
     function _rand() internal returns (uint256) {
-        return uint256(keccak256(abi.encode(block.prevrandao, block.timestamp, msg.sender, nonce++)));
+        return uint256(keccak256(abi.encode(seed, nonce++)));
     }
 
     // ---------------------------------------------------------------- views
@@ -643,6 +705,12 @@ contract StocksOver {
     function getNames(address[] calldata who) external view returns (string[] memory out) {
         out = new string[](who.length);
         for (uint256 i = 0; i < who.length; i++) out[i] = nameOf[who[i]];
+    }
+
+    function rollsLeft(address who) external view returns (uint256) {
+        Player storage p = players[who];
+        if (p.rollDay != uint32(block.timestamp / 1 days)) return DAILY_ROLLS;
+        return DAILY_ROLLS - p.rollsToday;
     }
 
     function getPlayer(address who) external view returns (Player memory) {

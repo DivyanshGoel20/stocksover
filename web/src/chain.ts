@@ -20,7 +20,12 @@ export type Tile = { stock: Address; basePrice: bigint; price: bigint; owner: Ad
 export type Player = {
   joined: boolean; out: boolean; bonusRoll: boolean; pos: number; pending: number; pendingTile: number;
   lastRoll: number; tilesOwned: number; balance: bigint; debt: bigint; creditor: Address;
+  rollBlock: bigint; rollDay: number; rollsToday: number;
 };
+export const DAILY_ROLLS = 30;
+/** Rolls left today (the contract refills them every UTC day). */
+export const rollsLeft = (p: Player | null | undefined) =>
+  !p ? DAILY_ROLLS : p.rollDay !== Math.floor(Date.now() / 86_400_000) ? DAILY_ROLLS : DAILY_ROLLS - p.rollsToday;
 export const PENDING = { None: 0, Buy: 1, Takeover: 2, Fly: 3, RentDebt: 4, BankDebt: 5 } as const;
 export const ZERO = '0x0000000000000000000000000000000000000000';
 
@@ -183,7 +188,20 @@ async function send(address: Address, abi: any, functionName: string, args: any[
 }
 
 export const tx = {
-  roll: () => send(DEP.game, ABIS.game, 'roll'),
+  /** Fair dice: commit, then reveal from the next block (the result depends on a block hash nobody knew). */
+  roll: async () => {
+    const c = await send(DEP.game, ABIS.game, 'roll');
+    return { hash: c.hash, logs: [...c.logs, ...(await tx.reveal()).logs] };
+  },
+  reveal: async () => {
+    const startBlock = await pub.getBlockNumber();
+    for (let i = 0; i < 6; i++) {
+      try { return await send(DEP.game, ABIS.game, 'reveal', [account]); }
+      catch (e: any) { if (!/wait a block/.test(e?.cause?.reason || e?.shortMessage || e?.message || '')) throw e; }
+      while ((await pub.getBlockNumber()) <= startBlock) await new Promise(r => setTimeout(r, 400));
+    }
+    return send(DEP.game, ABIS.game, 'reveal', [account]);
+  },
   buy: () => send(DEP.game, ABIS.game, 'buy'),
   takeover: () => send(DEP.game, ABIS.game, 'takeover'),
   pass: () => send(DEP.game, ABIS.game, 'pass'),
@@ -215,6 +233,8 @@ export function errText(e: any): string {
   if (reason === 'owner changed') return 'Someone else took that tile first.';
   if (/insufficient funds|exceeds the balance/i.test(m)) return 'Out of gas money. Add a little ETH (or restart Quick Play).';
   if (reason === 'cooldown') return 'Wait a moment before rolling again.';
+  if (reason === 'no rolls left today') return 'No rolls left today. They refill at midnight UTC.';
+  if (reason === 'roll in progress') return 'Finish your roll first.';
   if (reason) return reason;
   return m.split('\n')[0].slice(0, 160);
 }

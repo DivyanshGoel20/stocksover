@@ -2,7 +2,7 @@ import './style.css';
 import { parseUnits, type Address } from 'viem';
 import {
   account, connect, disconnect, DEP, CHAIN, PENDING, ZERO, CHAIN_ID, errText, readBoard, readGlobals, readPlayers, readNames,
-  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, type Player, type Tile,
+  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, rollsLeft, DAILY_ROLLS, type Player, type Tile,
 } from './chain';
 import {
   BOARD_BG, CARDS, CH, COLS, COMPANIES, GROUPS, GROUP_ICON, SPECIAL, WHEEL, companyIndex, icon, isCompany, rc,
@@ -172,7 +172,7 @@ function drawCenter() {
   else if (me.out) sub = 'out of money: deposit to play again';
   else if (st.flyPick) sub = 'click a company tile to fly there';
   $('sub').textContent = sub;
-  $('meta').innerHTML = `<span>bank ${usd(st.g.bank)}</span><span>season ${st.g.season} · board resets Monday in <b id="reset">${fmtLeft(st.g.seasonEnd - now())}</b></span>`;
+  $('meta').innerHTML = `${st.me?.joined ? `<span>rolls left <b>${rollsLeft(st.me)}</b>/${DAILY_ROLLS} today</span>` : ''}<span>bank ${usd(st.g.bank)}</span><span>season ${st.g.season} · board resets Monday in <b id="reset">${fmtLeft(st.g.seasonEnd - now())}</b></span>`;
   setStatus(st.status);
 }
 
@@ -229,6 +229,7 @@ function evText(e: Ev): string | null {
     case 'Rolled': return `${n(a.player)} rolled ${a.d1}+${a.d2} → ${tileName(Number(a.to))}`;
     case 'Bought': return `${n(a.player)} bought ${tileName(Number(a.tile))} for ${usd(a.price)}`;
     case 'RentPaid': return `${n(a.player)} paid ${usd(a.amount)} rent to ${n(a.owner)}`;
+    case 'Salary': return `${n(a.player)} passed START +${usd(a.amount)}`;
     case 'TakenOver': return `${n(a.player)} took over ${tileName(Number(a.tile))} from ${n(a.previousOwner)}`;
     case 'CardDrawn': return `${n(a.player)} drew <i>${CARDS[Number(a.card)].t}</i>`;
     case 'WheelSpun': return `${n(a.player)} spun ${Number(a.amount) === 0 ? '$0' : (Number(a.amount) > 0 ? '+' : '') + usd(Number(a.amount) / 1e6)}`;
@@ -294,7 +295,9 @@ function tick() {
     else if (!me?.joined || me.out) label = 'JOIN';
     else if (me.pending === PENDING.RentDebt || me.pending === PENDING.BankDebt) label = 'PAY BILL';
     else if (me.pending === PENDING.Buy || me.pending === PENDING.Takeover || me.pending === PENDING.Fly) label = 'DECIDE';
+    else if (me.rollBlock && me.rollBlock !== 0n) label = 'SHOW ROLL';
     else if (me.bonusRoll) label = 'ROLL AGAIN';
+    else if (rollsLeft(me) <= 0) { dis = true; label = `REFILL ${fmtLeft(86400 - (now() % 86400))}`; }
     else {
       const left = me.lastRoll + st.g.cooldown - now();
       if (left > 0) { dis = true; label = `WAIT ${left}s`; }
@@ -472,7 +475,7 @@ async function maybeDecide(force = false) {
   } else if (me.pending === PENDING.Takeover) {
     const cost = (t.price * 12n) / 10n;
     choice = await modal(`<div class="rtitle">YOU PAID RENT TO ${esc(nameOf(t.owner).toUpperCase())}</div>${tileHeader(i)}
-      <p class="big">Take it over for ${usd(cost)}? ${esc(nameOf(t.owner))} gets ${usd((t.price * 11n) / 10n)} and the tile becomes yours.</p>${need(me.balance, cost)}
+      <p class="big">Take it over for ${usd(cost)}? ${usd(t.price)} buys fresh ${COMPANIES[companyIndex(i)]?.[0] ?? ''} stock for you, ${esc(nameOf(t.owner))} keeps their stock plus ${usd(t.price / 10n)}.</p>${need(me.balance, cost)}
       <div class="btns center">${me.balance >= cost ? mbtn('takeover', `take over · ${usd(cost)}`, '#FF9E9E') : mbtn('deposit', 'deposit more', '#FFF07A')}${mbtn('pass', 'skip', CH)}</div>`, '#FF9E9E');
   } else if (me.pending === PENDING.Fly) {
     if (st.flyPick && !force) return;
@@ -669,7 +672,7 @@ async function doConnect() {
 async function doRoll() {
   setStatus('rolling…');
   startDice();
-  const r = await tx.roll();
+  const r = st.me?.rollBlock ? await tx.reveal() : await tx.roll();
   await playLogs(r.logs);
 }
 
@@ -702,6 +705,8 @@ async function playLogs(logs: any[]) {
       }
       case 'CardDrawn': await sleep(200); await cardModal(Number(a.card), a.value); break;
       case 'WheelSpun': await sleep(200); await wheelModal(Number(a.slot)); break;
+      case 'Salary': sfx.coin(); toast(`+${usd(a.amount)} for passing START`, '#B8F09E'); break;
+      case 'RollForfeited': toast('That roll expired before it was shown, so it was skipped.', '#FFC48C'); break;
       case 'RentPaid': sfx.pay(); setStatus(`You paid ${usd(a.amount)} rent to ${nameOf(a.owner)}.`); toast(`You paid ${usd(a.amount)} rent to <b style="color:${colorOf(a.owner)}">${esc(nameOf(a.owner))}</b>`, '#FFC48C'); break;
       case 'Busted': sfx.bust(); await modal(`<div class="rtitle">OUT OF MONEY</div><p class="big">You couldn't pay, so everything you had went to ${a.to === ZERO ? 'the bank' : esc(nameOf(a.to))}. Deposit again to keep playing.</p><div class="btns center">${mbtn('ok', 'ok', '#FF9E9E')}</div>`, '#FF9E9E'); break;
     }
@@ -753,7 +758,7 @@ function onNewEvents(evs: Ev[], initial: boolean) {
     if (e.eventName === 'RentPaid' && same(a.owner, account) && !same(a.player, account)) {
       sfx.notify(); toast(`💰 <b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> paid you ${usd(a.amount)} rent on ${tileName(Number(a.tile))}`, '#B8F09E');
     } else if (e.eventName === 'TakenOver' && same(a.previousOwner, account)) {
-      sfx.bad(); toast(`<b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> took over your ${tileName(Number(a.tile))}! You got ${usd(a.toOwner)}.`, '#FF9E9E');
+      sfx.bad(); toast(`<b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> took over your ${tileName(Number(a.tile))}! You keep your stock and got ${usd(a.toOwner)}.`, '#FF9E9E');
     } else if (e.eventName === 'TileHandedOver' && same(a.owner, account)) {
       sfx.good(); toast(`<b>${esc(nameOf(a.player))}</b> couldn't pay and handed you ${tileName(Number(a.tile))}!`, '#B8F09E');
     } else if ((e.eventName === 'Rolled' || e.eventName === 'Moved') && !same(a.player, account)) {

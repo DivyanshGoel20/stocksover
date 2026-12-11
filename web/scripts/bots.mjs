@@ -73,8 +73,14 @@ async function bot(key, n) {
         const now = Number((await pub.getBlock({ blockTag: 'latest' })).timestamp);
         const wait = Number(p.lastRoll) + cd - now;
         if (wait > 0 && !p.bonusRoll) { await sleep(wait * 1000 + 300); continue; }
-        const logs = await send(dep.game, GAME, 'roll');
+        if (!p.rollBlock) {
+          if (!p.bonusRoll && Number(await read('rollsLeft', [account.address])) === 0) { console.log(tag, 'out of rolls today'); await sleep(60_000); continue; }
+          await send(dep.game, GAME, 'roll');
+        }
+        let logs;
+        for (;;) { try { logs = await send(dep.game, GAME, 'reveal', [account.address]); break; } catch (e) { if (!/wait a block/.test(e.shortMessage || e.message)) throw e; await sleep(800); } }
         const r = logs.find(l => l.eventName === 'Rolled');
+        if (!r) { console.log(tag, 'roll forfeited'); continue; }
         const extra = logs.filter(l => ['CardDrawn', 'WheelSpun', 'RentPaid', 'Busted'].includes(l.eventName)).map(l => l.eventName).join(',');
         console.log(tag, `rolled ${r.args.d1}+${r.args.d2} -> ${r.args.to}`, extra);
       }
