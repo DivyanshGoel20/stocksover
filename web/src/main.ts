@@ -2,7 +2,7 @@ import './style.css';
 import { parseUnits, type Address } from 'viem';
 import {
   account, connect, disconnect, DEP, CHAIN, PENDING, ZERO, CHAIN_ID, errText, readBoard, readGlobals, readPlayers, readNames,
-  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, rollsLeft, DAILY_ROLLS, type Player, type Tile,
+  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, rollsLeft, DAILY_ROLLS, vsMarket, readStockBalances, type Player, type Tile,
 } from './chain';
 import {
   BOARD_BG, CARDS, CH, COLS, COMPANIES, GROUPS, GROUP_ICON, SPECIAL, WHEEL, companyIndex, icon, isCompany, rc,
@@ -62,7 +62,20 @@ const st = {
   decideSig: '',
   sessionGas: 0n,
   myTxs: new Set<string>(),
+  stocks: [] as bigint[],
+  stocksAt: 0,
 };
+
+/** Company squares of the same sector (3 per sector, in board order). */
+function sectorSquares(sq: number): number[] {
+  const g = Math.floor(companyIndex(sq) / 3);
+  return [0, 1, 2].map(j => { const c = g * 3 + j; return c + Math.floor(c / 3) + 1; });
+}
+const ownsSet = (who: string, sq: number) => sectorSquares(sq).every(q => st.board[q] && same(st.board[q].owner, who));
+const cutOf = (who: string, sq: number) => (ownsSet(who, sq) ? 40 : 20);
+const tollOf = (t: Tile) => (t.price * 2500n) / 10000n;
+const pctHtml = (v: number | null) => v === null ? '<span class="dim">–</span>' : `<b style="color:${v <= 0 ? '#B8F09E' : '#FF9E9E'}">${v <= 0 ? '−' : '+'}${Math.abs(v).toFixed(1)}%</b>`;
+const amt = (x: bigint) => (Number(x) / 1e18).toLocaleString('en-US', { maximumFractionDigits: 4 });
 
 // ------------------------------------------------------------------ layout (built once) + partial redraws
 function buildStage() {
@@ -177,7 +190,7 @@ function drawCenter() {
 }
 
 function drawSide() {
-  $('side').innerHTML = `${cardHtml()}${playersHtml()}${feedHtml()}`;
+  $('side').innerHTML = `${cardHtml()}${myStockHtml()}${playersHtml()}${feedHtml()}`;
   $('side').querySelectorAll<HTMLElement>('[data-pl]').forEach(r => {
     r.onmouseenter = () => { st.hl = r.dataset.pl!; drawTiles(); drawPawns(); };
     r.onmouseleave = () => { st.hl = ''; drawTiles(); drawPawns(); };
@@ -195,7 +208,8 @@ function infoRows(i: number): [string, string][] {
   const rows: [string, string][] = [['1 share', usd(share)], ['Tile price', t ? usd(t.price) : '…'], ['Owner', owner ? nameOf(owner) : 'nobody']];
   if (owner && t) {
     rows.push(['Stock inside', `${(Number(t.stockAmount) / 1e18).toLocaleString('en-US', { maximumFractionDigits: 4 })} ${tk}`]);
-    rows.push(['Rent', usd((t.price * 1000n) / 10000n)]);
+    rows.push(['Landing toll', `${usd(tollOf(t))} of ${tk}`]);
+    rows.push(['Owner\'s cut', `${cutOf(owner, i)}%${ownsSet(owner, i) ? ' · full sector!' : ''}`]);
     rows.push(['Take over', usd((t.price * 12000n) / 10000n)]);
   } else if (t) rows.push(['You would get', `${(Number(t.price) / 1e6 / share).toLocaleString('en-US', { maximumFractionDigits: 4 })} ${tk}`]);
   return rows;
@@ -216,11 +230,29 @@ function cardHtml() {
     ${infoRows(i).map(r => `<div class="row"><span>${r[0]}</span><span>${esc(r[1])}</span></div>`).join('')}</div></div>`;
 }
 
+/** Your stock: what's in your wallet (tolls, takeovers, Monday payouts) + inside your tiles, and your price vs market. */
+function myStockHtml() {
+  if (!account || !st.me?.joined) return '';
+  const held = COMPANIES.map((c, k) => {
+    let a = st.stocks[k] ?? 0n;
+    const sq = k + Math.floor(k / 3) + 1;
+    const t = st.board[sq];
+    if (t && same(t.owner, account)) a += t.stockAmount;
+    return { tk: c[0], a, usd: (Number(a) / 1e18) * c[2] };
+  }).filter(x => x.a > 0n).sort((a, b) => b.usd - a.usd);
+  const total = held.reduce((s, x) => s + x.usd, 0);
+  const v = vsMarket(st.me);
+  return `<div class="card" style="--c:#B8F09E"><div class="cb dashed"></div><div class="ci"><div class="ptitle">your stock <span class="dim">· $${total.toFixed(2)}</span></div>
+    <div class="row"><span>your price vs market</span><span>${pctHtml(v)}</span></div>
+    ${held.length ? `<div class="holdings">${held.slice(0, 8).map(x => `<span class="hold">${amt(x.a)} <b>${x.tk}</b></span>`).join('')}</div>` : '<p class="dim" style="margin:4px 0 0">Land on tiles to start collecting stock.</p>'}
+  </div></div>`;
+}
+
 function playersHtml() {
-  const list = [...st.players].filter(x => !x.p.out || same(x.addr, account)).sort((a, b) => (b.p.balance > a.p.balance ? 1 : -1)).slice(0, 10);
+  const list = [...st.players].filter(x => !x.p.out || same(x.addr, account)).sort((a, b) => (vsMarket(a.p) ?? 999) - (vsMarket(b.p) ?? 999)).slice(0, 10);
   if (!list.length) return '';
-  return `<div class="card" style="--c:${CH}"><div class="cb dashed"></div><div class="ci"><div class="ptitle">players <span class="dim">· hover to see their tiles</span></div>
-    ${list.map(x => `<div class="prow ${same(x.addr, account) ? 'me' : ''}" data-pl="${x.addr}"><i class="dot" style="--pc:${colorOf(x.addr)}">${esc(labelOf(x.addr))}</i><span class="pn">${esc(nameOf(x.addr))}</span><span class="dim">${x.p.tilesOwned} tiles</span><span>${usd(x.p.balance)}</span></div>`).join('')}</div></div>`;
+  return `<div class="card" style="--c:${CH}"><div class="cb dashed"></div><div class="ci"><div class="ptitle">best price <span class="dim">· vs market · hover for tiles</span></div>
+    ${list.map(x => `<div class="prow ${same(x.addr, account) ? 'me' : ''}" data-pl="${x.addr}"><i class="dot" style="--pc:${colorOf(x.addr)}">${esc(labelOf(x.addr))}</i><span class="pn">${esc(nameOf(x.addr))}</span><span class="dim">${x.p.tilesOwned} tiles</span><span>${pctHtml(vsMarket(x.p))}</span></div>`).join('')}</div></div>`;
 }
 
 function evText(e: Ev): string | null {
@@ -228,7 +260,7 @@ function evText(e: Ev): string | null {
   switch (e.eventName) {
     case 'Rolled': return `${n(a.player)} rolled ${a.d1}+${a.d2} → ${tileName(Number(a.to))}`;
     case 'Bought': return `${n(a.player)} bought ${tileName(Number(a.tile))} for ${usd(a.price)}`;
-    case 'RentPaid': return `${n(a.player)} paid ${usd(a.amount)} rent to ${n(a.owner)}`;
+    case 'RentPaid': return `${n(a.player)} bought ${usd(a.amount)} of ${tileName(Number(a.tile))} on ${n(a.owner)}'s tile`;
     case 'Salary': return `${n(a.player)} passed START +${usd(a.amount)}`;
     case 'TakenOver': return `${n(a.player)} took over ${tileName(Number(a.tile))} from ${n(a.previousOwner)}`;
     case 'CardDrawn': return `${n(a.player)} drew <i>${CARDS[Number(a.card)].t}</i>`;
@@ -474,7 +506,7 @@ async function maybeDecide(force = false) {
       <div class="btns center">${me.balance >= cost ? mbtn('buy', `buy · ${usd(cost)}`, '#B8F09E') : mbtn('deposit', 'deposit more', '#FFF07A')}${mbtn('pass', 'skip', CH)}</div>`, COLS[Math.floor(companyIndex(i) / 3)]);
   } else if (me.pending === PENDING.Takeover) {
     const cost = (t.price * 12n) / 10n;
-    choice = await modal(`<div class="rtitle">YOU PAID RENT TO ${esc(nameOf(t.owner).toUpperCase())}</div>${tileHeader(i)}
+    choice = await modal(`<div class="rtitle">YOU BOUGHT ${COMPANIES[companyIndex(i)][0]} ON ${esc(nameOf(t.owner).toUpperCase())}'S TILE</div>${tileHeader(i)}
       <p class="big">Take it over for ${usd(cost)}? ${usd(t.price)} buys fresh ${COMPANIES[companyIndex(i)]?.[0] ?? ''} stock for you, ${esc(nameOf(t.owner))} keeps their stock plus ${usd(t.price / 10n)}.</p>${need(me.balance, cost)}
       <div class="btns center">${me.balance >= cost ? mbtn('takeover', `take over · ${usd(cost)}`, '#FF9E9E') : mbtn('deposit', 'deposit more', '#FFF07A')}${mbtn('pass', 'skip', CH)}</div>`, '#FF9E9E');
   } else if (me.pending === PENDING.Fly) {
@@ -486,8 +518,8 @@ async function maybeDecide(force = false) {
   } else if (me.pending === PENDING.RentDebt || me.pending === PENDING.BankDebt) {
     const rent = me.pending === PENDING.RentDebt;
     const mine = st.board.map((x, k) => [x, k] as const).filter(([x]) => same(x.owner, account));
-    choice = await modal(`<div class="rtitle">${rent ? 'RENT DUE' : 'BILL DUE'}</div>
-      <p class="big">${rent ? `You owe ${esc(nameOf(me.creditor))} ${usd(me.debt)} rent` : `You owe the bank ${usd(me.debt)}`}, but you only have ${usd(me.balance)}.</p>
+    choice = await modal(`<div class="rtitle">${rent ? 'TOLL DUE' : 'BILL DUE'}</div>
+      <p class="big">${rent ? `This tile's toll is ${usd(me.debt)} (it buys you stock)` : `You owe the bank ${usd(me.debt)}`}, but you only have ${usd(me.balance)}.</p>
       <div class="btns center">${me.balance >= me.debt ? mbtn('payDebt', `pay ${usd(me.debt)}`, '#B8F09E') : mbtn('deposit', 'deposit more', '#FFF07A')}</div>
       ${mine.length ? `<p class="dim" style="text-align:center">${rent ? `or give ${esc(nameOf(me.creditor))} one of your tiles:` : 'or sell one of your tiles to the bank (it becomes free for anyone):'}</p>
         <div class="btns center">${mine.map(([x, k]) => mbtn(`settle:${k}`, `${tileName(k)} · ${usd(x.price)}`, '#FFC48C')).join('')}</div>`
@@ -521,7 +553,7 @@ async function tileClick(i: number) {
 // ------------------------------------------------------------------ onboarding + quick play
 async function onboard() {
   const c = await modal(`<div class="rtitle">WELCOME TO</div><div class="title" style="font-size:54px;text-align:center">StocksOver</div>
-    <p class="big">One shared board. Every company square holds real (test) stock. Buy tiles, collect rent, take them over.</p>
+    <p class="big">One shared board. Every company square holds real (test) stock. Every landing buys you stock. Own tiles and you get a cut of everyone else's: that's how you buy cheaper than market.</p>
     <p class="big">Grab <b>$100 of free test money</b> to start. It goes straight onto your table.</p>
     <div class="btns center">${mbtn('faucet', 'get $100 & join', '#B8F09E')}${mbtn('deposit', 'deposit my own', CH)}</div>`, '#B8F09E');
   if (c === 'faucet' || c === 'deposit') await act(c);
@@ -588,7 +620,7 @@ async function act(a: string, arg?: number, text?: string) {
       case 'buy': {
         const i = st.me!.pendingTile;
         setStatus('buying…'); await tx.buy();
-        sfx.buy(); toast(`You own <b>${tileName(i)}</b>! Everyone who lands there pays you rent.`, '#B8F09E');
+        sfx.buy(); toast(`You own <b>${tileName(i)}</b>! You get 20% of the stock everyone who lands there buys (40% if you own the whole sector).`, '#B8F09E');
         setStatus(`You own ${tileName(i)}!`); break;
       }
       case 'takeover': {
@@ -707,7 +739,8 @@ async function playLogs(logs: any[]) {
       case 'WheelSpun': await sleep(200); await wheelModal(Number(a.slot)); break;
       case 'Salary': sfx.coin(); toast(`+${usd(a.amount)} for passing START`, '#B8F09E'); break;
       case 'RollForfeited': toast('That roll expired before it was shown, so it was skipped.', '#FFC48C'); break;
-      case 'RentPaid': sfx.pay(); setStatus(`You paid ${usd(a.amount)} rent to ${nameOf(a.owner)}.`); toast(`You paid ${usd(a.amount)} rent to <b style="color:${colorOf(a.owner)}">${esc(nameOf(a.owner))}</b>`, '#FFC48C'); break;
+      case 'RentPaid': break;
+      case 'TollPaid': { const tk = COMPANIES[companyIndex(Number(a.tile))][0]; sfx.buy(); setStatus(`You bought ${usd(a.paid)} of ${tk}.`); toast(`+${amt(a.toPlayer)} ${tk} for you · <b style="color:${colorOf(a.owner)}">${esc(nameOf(a.owner))}</b> got a ${amt(a.toOwner)} cut`, '#FFC48C'); break; }
       case 'Busted': sfx.bust(); await modal(`<div class="rtitle">OUT OF MONEY</div><p class="big">You couldn't pay, so everything you had went to ${a.to === ZERO ? 'the bank' : esc(nameOf(a.to))}. Deposit again to keep playing.</p><div class="btns center">${mbtn('ok', 'ok', '#FF9E9E')}</div>`, '#FF9E9E'); break;
     }
   }
@@ -717,7 +750,7 @@ async function playLogs(logs: any[]) {
   drawPawns();
   const p = st.me;
   if (p?.bonusRoll) setStatus('Double Down: roll again!');
-  else if (p?.pending === PENDING.None && !st.status.startsWith('You paid')) setStatus(`You landed on ${tileName(pos)}.`);
+  else if (p?.pending === PENDING.None && !st.status.startsWith('You paid') && !st.status.startsWith('You bought')) setStatus(`You landed on ${tileName(pos)}.`);
 }
 
 async function hop(who: string, from: number, steps: number, dir: 1 | -1, quiet = false) {
@@ -755,8 +788,9 @@ function onNewEvents(evs: Ev[], initial: boolean) {
   for (const e of evs) {
     if (st.myTxs.has(e.transactionHash)) continue;
     const a = e.args;
-    if (e.eventName === 'RentPaid' && same(a.owner, account) && !same(a.player, account)) {
-      sfx.notify(); toast(`💰 <b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> paid you ${usd(a.amount)} rent on ${tileName(Number(a.tile))}`, '#B8F09E');
+    if (e.eventName === 'TollPaid' && same(a.owner, account) && !same(a.player, account)) {
+      const tk = COMPANIES[companyIndex(Number(a.tile))][0];
+      sfx.notify(); toast(`<b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> landed on your ${tk}: +${amt(a.toOwner)} ${tk} for you, free`, '#B8F09E');
     } else if (e.eventName === 'TakenOver' && same(a.previousOwner, account)) {
       sfx.bad(); toast(`<b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> took over your ${tileName(Number(a.tile))}! You keep your stock and got ${usd(a.toOwner)}.`, '#FF9E9E');
     } else if (e.eventName === 'TileHandedOver' && same(a.owner, account)) {
@@ -779,6 +813,7 @@ async function refresh(force = false) {
   st.me = account ? players.find(x => same(x.addr, account))?.p ?? null : null;
   if (account) {
     st.w = await readWallet(account);
+    if (force || Date.now() - st.stocksAt > 8000) { st.stocksAt = Date.now(); st.stocks = await readStockBalances(account).catch(() => st.stocks); }
     if (session) st.sessionGas = await sessionGasLeft();
   }
   const initial = st.lastBlock === 0n;

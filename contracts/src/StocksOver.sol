@@ -61,10 +61,14 @@ contract StocksOver {
         uint64 rollBlock; //   block of a committed roll waiting for reveal (0 = none)
         uint32 rollDay; //     UTC day of rollsToday
         uint16 rollsToday; //  rolls used today (DAILY_ROLLS per day)
+        int256 netIn; //       deposits minus withdrawals
+        uint256 stockValue; // USDC value (at purchase) of all stock this player received through the game
     }
 
     uint8 public constant SQUARES = 32;
-    uint256 public constant RENT_BPS = 1000; //        rent = 10% of tile price
+    uint256 public constant TOLL_BPS = 2500; //        landing on an owned tile buys 25% of the tile price in stock
+    uint256 public constant OWNER_CUT_BPS = 2000; //   ...of which 20% of the stock goes to the owner, 80% to the lander
+    uint256 public constant SET_CUT_BPS = 4000; //     owner of all 3 tiles in a sector gets 40% instead
     uint256 public constant TAKEOVER_BPS = 12000; //   takeover costs 120% of price
     uint256 public constant OWNER_BPS = 11000; //      previous owner receives 110% of price (bank keeps 10%)
     uint256 public constant FLY_COST = 250_000; //     $0.25
@@ -121,6 +125,7 @@ contract StocksOver {
     event Bought(address indexed player, uint8 indexed tile, uint256 price, uint256 stockAmount);
     event RentPaid(address indexed player, address indexed owner, uint8 indexed tile, uint256 amount);
     event TakenOver(address indexed player, address indexed previousOwner, uint8 indexed tile, uint256 paid, uint256 toOwner, uint256 toBank);
+    event TollPaid(address indexed player, address indexed owner, uint8 indexed tile, uint256 paid, uint256 toPlayer, uint256 toOwner);
     event StockPaidOut(address indexed owner, uint8 indexed tile, address stock, uint256 amount);
     event RollCommitted(address indexed player, uint64 blockNumber);
     event RollForfeited(address indexed player, uint64 blockNumber);
@@ -210,6 +215,7 @@ contract StocksOver {
             playerList.push(player);
         }
         p.balance += amount;
+        p.netIn += int256(amount);
         p.out = false;
         emit Deposited(player, amount);
     }
@@ -270,6 +276,7 @@ contract StocksOver {
         require(p.rollBlock == 0, "roll in progress");
         require(p.balance >= amount, "balance");
         p.balance -= amount;
+        p.netIn -= int256(amount);
         usdc.transfer(msg.sender, amount);
         emit Withdrawn(msg.sender, amount);
     }
@@ -375,6 +382,7 @@ contract StocksOver {
         t.owner = me;
         t.stockAmount = got;
         p.tilesOwned++;
+        p.stockValue += cost;
         emit Bought(me, p.pendingTile, cost, got);
     }
 
@@ -408,6 +416,7 @@ contract StocksOver {
         t.stockAmount = exchange.buy(t.stock, price);
         t.owner = me;
         p.tilesOwned++;
+        p.stockValue += price;
         emit TakenOver(me, prev, idx, cost, premium, cost - price - premium);
     }
 
@@ -447,6 +456,8 @@ contract StocksOver {
         t.owner = creditor;
         p.tilesOwned--;
         players[creditor].tilesOwned++;
+        _lessValue(p, t.price);
+        players[creditor].stockValue += t.price;
         _clearDebt(p);
         emit TileHandedOver(me, creditor, idx);
     }
@@ -459,6 +470,7 @@ contract StocksOver {
         require(p.pending == Pending.BankDebt, "no bank debt");
         Tile storage t = tiles[idx];
         require(t.owner == me, "not your tile");
+        _lessValue(p, t.price);
         uint256 proceeds = _releaseTile(idx);
         p.tilesOwned--;
         p.balance += proceeds;
@@ -479,15 +491,18 @@ contract StocksOver {
         Player storage p = players[me];
         require(p.pending == Pending.RentDebt || p.pending == Pending.BankDebt, "no debt");
         require(p.balance >= p.debt, "balance");
-        p.balance -= p.debt;
         if (p.pending == Pending.RentDebt) {
-            players[p.creditor].balance += p.debt;
-            emit RentPaid(me, p.creditor, p.pendingTile, p.debt);
+            uint256 d = p.debt;
+            address owner = p.creditor;
+            uint8 sq = p.pendingTile;
+            _clearDebt(p);
+            _payToll(p, me, owner, sq, d);
         } else {
+            p.balance -= p.debt;
             bank += p.debt;
             emit PaidBank(me, p.debt);
+            _clearDebt(p);
         }
-        _clearDebt(p);
     }
 
     /// A debt is pending but you no longer have any tiles (e.g. after a reset): pay what you have and go out.
@@ -517,14 +532,9 @@ contract StocksOver {
                 p.pending = Pending.Buy;
                 p.pendingTile = sq;
             } else if (t.owner != who) {
-                uint256 rent = (t.price * RENT_BPS) / 10_000;
+                uint256 rent = (t.price * TOLL_BPS) / 10_000;
                 if (p.balance >= rent) {
-                    p.balance -= rent;
-                    players[t.owner].balance += rent;
-                    emit RentPaid(who, t.owner, sq, rent);
-                    p.pending = Pending.Takeover;
-                    p.pendingTile = sq;
-                    p.creditor = t.owner; // the takeover offer is only valid against this owner
+                    _payToll(p, who, t.owner, sq, rent);
                 } else if (p.tilesOwned > 0) {
                     p.pending = Pending.RentDebt;
                     p.pendingTile = sq;
@@ -543,6 +553,47 @@ contract StocksOver {
             p.pendingTile = sq;
         }
         // Start and Safe: nothing happens
+    }
+
+    /// Landing on someone's tile: the toll buys that company's stock. 80% goes to the lander, 20% to the owner,
+    /// straight to their wallets. Then the lander may take the tile over.
+    function _payToll(Player storage p, address who, address owner, uint8 sq, uint256 amount) internal {
+        Tile storage t = tiles[sq];
+        p.balance -= amount;
+        usdc.approve(address(exchange), amount);
+        uint256 got = exchange.buy(t.stock, amount);
+        uint256 cut = ownsSet(owner, sq) ? SET_CUT_BPS : OWNER_CUT_BPS;
+        uint256 toOwner = (got * cut) / 10_000;
+        IERC20Like(t.stock).transfer(owner, toOwner);
+        IERC20Like(t.stock).transfer(who, got - toOwner);
+        uint256 ownerValue = (amount * cut) / 10_000;
+        players[owner].stockValue += ownerValue;
+        p.stockValue += amount - ownerValue;
+        emit RentPaid(who, owner, sq, amount);
+        emit TollPaid(who, owner, sq, amount, got - toOwner, toOwner);
+        p.pending = Pending.Takeover;
+        p.pendingTile = sq;
+        p.creditor = owner; // the takeover offer is only valid against this owner
+    }
+
+    /// Company squares come in 8 sectors of 3, in board order. Returns the 3 squares of `sq`'s sector.
+    function sectorSquares(uint8 sq) public pure returns (uint8[3] memory out) {
+        uint256 ci = uint256(sq) - uint256(sq) / 4 - 1; // company index 0..23
+        uint256 first = (ci / 3) * 3;
+        for (uint256 j = 0; j < 3; j++) {
+            uint256 c = first + j;
+            out[j] = uint8(c + c / 3 + 1);
+        }
+    }
+
+    /// True if `who` owns every tile of the sector that `sq` belongs to.
+    function ownsSet(address who, uint8 sq) public view returns (bool) {
+        uint8[3] memory q = sectorSquares(sq);
+        return tiles[q[0]].owner == who && tiles[q[1]].owner == who && tiles[q[2]].owner == who;
+    }
+
+    function _lessValue(Player storage p, uint256 v) internal {
+        p.stockValue = p.stockValue > v ? p.stockValue - v : 0;
     }
 
     function _drawCard(address who, uint8 depth) internal {

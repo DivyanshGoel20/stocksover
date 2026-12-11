@@ -193,3 +193,6 @@ body.narrow .sbtn { width: 30px; height: 30px }
 body.narrow .tbl { font-size: 14px } body.narrow .tbl b { font-size: 18px }
 body.narrow .addr { font-size: 14px; padding: 2px 6px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 body.narrow .btns .btn { font-size: 17px }
+
+.holdings { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; font-size: 16px }
+.hold b { color: #B8F09E; font-family: 'Cabin Sketch' }

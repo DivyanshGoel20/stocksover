@@ -20,8 +20,15 @@ export type Tile = { stock: Address; basePrice: bigint; price: bigint; owner: Ad
 export type Player = {
   joined: boolean; out: boolean; bonusRoll: boolean; pos: number; pending: number; pendingTile: number;
   lastRoll: number; tilesOwned: number; balance: bigint; debt: bigint; creditor: Address;
-  rollBlock: bigint; rollDay: number; rollsToday: number;
+  rollBlock: bigint; rollDay: number; rollsToday: number; netIn: bigint; stockValue: bigint;
 };
+/** How this player's stock price compares with market: dollars that left their table vs stock value received.
+ *  -12 means they got their stock 12% cheaper than market. null until they own a little stock. */
+export function vsMarket(p: Player | null | undefined): number | null {
+  if (!p || p.stockValue < 50_000n) return null;
+  const cost = Number(p.netIn - p.balance), value = Number(p.stockValue);
+  return (cost / value - 1) * 100;
+}
 export const DAILY_ROLLS = 30;
 /** Rolls left today (the contract refills them every UTC day). */
 export const rollsLeft = (p: Player | null | undefined) =>
