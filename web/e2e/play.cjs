@@ -47,7 +47,7 @@ const exe = () => { const d = path.join(os.homedir(), '.cache/ms-playwright'); c
       let clicked = false;
       for (const k of order) {
         const h = await visible(`.modal.on [data-m="${k}"]`);
-        if (h) { log.push(`popup "${title}" -> ${k}`); await p.screenshot({ path: `${OUT}/pop-${String(++shots).padStart(3, '0')}-${k}.png` }); await h.click(); clicked = true; if (k === 'on') quickOnAt = (await p.evaluate(() => window.__walletSigns.length)); break; }
+        if (h) { log.push(`popup "${title}" -> ${k}`); await p.screenshot({ path: `${OUT}/pop-${String(++shots).padStart(3, '0')}-${k}.png` }); await h.click({ timeout: 3000 }).catch(() => {}); clicked = true; if (k === 'on') quickOnAt = (await p.evaluate(() => window.__walletSigns.length)); break; }
       }
       if (!clicked) { const s = await visible('.modal.on [data-m^="settle:"]'); if (s) { log.push(`popup "${title}" -> settle`); await s.click(); } }
       continue;
@@ -57,7 +57,7 @@ const exe = () => { const d = path.join(os.homedir(), '.cache/ms-playwright'); c
     if (roll) {
       const label = await roll.textContent();
       if (/ROLL|JOIN|DECIDE|PAY/.test(label)) {
-        await roll.click();
+        if (!(await roll.click({ timeout: 3000 }).then(() => true, () => false))) continue;
         if (/ROLL/.test(label)) {
           await p.waitForTimeout(700);
           await p.screenshot({ path: `${OUT}/roll-${String(++shots).padStart(3, '0')}-rolling.png` });

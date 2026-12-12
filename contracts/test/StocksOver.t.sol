@@ -141,17 +141,15 @@ contract StocksOverTest is Test {
         _checkBooks();
     }
 
-    function test_tollBuysStockThenTakeover() public {
+    function test_rentThenTakeover() public {
         _buyAt(alice, 18); // NVDA, $8, stock at $100/share (8 decimals)
+        uint256 bank0 = game.bank();
         game.hPlace(bob, 18);
         game.hLand(bob);
-        // toll = 25% of $8 = $2 -> 0.02 share; bob gets 80%, alice 20%, straight to wallets
-        assertEq(_bal(bob), 48e6, "toll 25%");
-        assertEq(_bal(alice), 42e6, "owner gets stock, not cash");
-        assertEq(stocks[13].balanceOf(bob), 1.6e6);
-        assertEq(stocks[13].balanceOf(alice), 0.4e6);
-        assertEq(game.getPlayer(bob).stockValue, 1.6e6);
-        assertEq(game.getPlayer(alice).stockValue, 8e6 + 0.4e6);
+        // rent = 20% of $8 = $1.60: $0.80 to alice, $0.80 to the bank
+        assertEq(_bal(bob), 48.4e6, "rent 20%");
+        assertEq(_bal(alice), 42.8e6, "owner gets 10%");
+        assertEq(game.bank() - bank0, 0.8e6, "bank gets 10%");
         assertEq(uint8(game.getPlayer(bob).pending), uint8(StocksOver.Pending.Takeover));
         _checkBooks();
 
@@ -162,18 +160,17 @@ contract StocksOverTest is Test {
         assertEq(t.owner, bob);
         assertEq(t.price, 8e6, "price stays: it always matches the stock inside");
         assertEq(t.stockAmount, 8e6, "bob's money bought fresh stock");
-        assertEq(_bal(bob), 48e6 - 9.6e6, "takeover costs 120%");
-        assertEq(_bal(alice), 42e6 + 0.8e6, "alice gets 10% in cash");
-        assertEq(stocks[13].balanceOf(alice), 8e6 + 0.4e6, "and walks away with her stock");
+        assertEq(_bal(bob), 48.4e6 - 9.6e6, "takeover costs 120%");
+        assertEq(_bal(alice), 42.8e6 + 0.8e6, "alice gets 10% in cash");
+        assertEq(stocks[13].balanceOf(alice), 8e6, "and walks away with her stock");
         assertEq(game.bank() - bankBefore, 0.8e6, "bank keeps 10%");
-        assertEq(game.getPlayer(bob).stockValue, 1.6e6 + 8e6);
         _checkBooks();
 
         game.hPlace(carol, 18);
         game.hLand(carol);
         vm.prank(carol);
         game.takeover();
-        assertEq(stocks[13].balanceOf(bob), 1.6e6 + 0.4e6 + 8e6, "toll share + owner cut + tile stock");
+        assertEq(stocks[13].balanceOf(bob), 8e6, "bob walks away with his tile stock");
         _checkBooks();
     }
 
@@ -334,7 +331,7 @@ contract StocksOverTest is Test {
         uint256 b = _bal(alice);
         vm.prank(alice);
         game.fly(29);
-        assertEq(_bal(alice), b - 0.25e6 - 3.75e6, "fly fee + 25% toll");
+        assertEq(_bal(alice), b - 0.25e6 - 3e6, "fly fee + 20% rent");
         _checkBooks();
     }
 
@@ -470,7 +467,7 @@ contract StocksOverTest is Test {
         StocksOver.Tile memory t = game.getTile(18);
         assertEq(t.owner, address(0));
         assertEq(t.price, 8e6, "back to starting price");
-        assertEq(stocks[13].balanceOf(bob), amt + 1.6e6, "owner keeps the tile stock (plus the toll stock bought earlier)");
+        assertEq(stocks[13].balanceOf(bob), amt, "owner keeps the tile stock");
         assertEq(game.getPlayer(bob).tilesOwned, 0);
         assertEq(game.season(), 2);
         _checkBooks();
@@ -502,9 +499,8 @@ contract StocksOverTest is Test {
         game.deposit(5e6);
         game.payDebt();
         vm.stopPrank();
-        assertEq(_bal(alice), a, "owner is paid in stock");
-        assertEq(stocks[23].balanceOf(alice), 0.75e6, "20% of $3.75 of LLY");
-        assertEq(_bal(bob), 1e6 + 5e6 - 3.75e6);
+        assertEq(_bal(alice), a + 1.5e6, "owner gets 10% of $15");
+        assertEq(_bal(bob), 1e6 + 5e6 - 3e6, "rent 20% of $15");
         assertEq(game.getTile(1).owner, bob, "kept the tile");
         assertEq(uint8(game.getPlayer(bob).pending), uint8(StocksOver.Pending.Takeover), "paid up: may take over now");
         _checkBooks();
@@ -593,43 +589,7 @@ contract StocksOverTest is Test {
         game.withdraw(1);
     }
 
-    /// Every dollar a player puts in either stays as balance or comes back as stock (or went to the bank via
-    /// fees/fines). Player value received + balances + bank == deposits, at purchase prices.
-    function test_allMoneyBecomesStock() public {
-        address[3] memory ps = [alice, bob, carol];
-        for (uint256 i = 0; i < 200; i++) {
-            address who = ps[i % 3];
-            StocksOver.Player memory p = game.getPlayer(who);
-            vm.startPrank(who);
-            if (p.out || p.pending == StocksOver.Pending.RentDebt || p.pending == StocksOver.Pending.BankDebt) { vm.stopPrank(); continue; }
-            if (p.pending == StocksOver.Pending.Buy && game.getTile(p.pendingTile).owner == address(0) && p.balance >= game.getTile(p.pendingTile).price) game.buy();
-            else if (p.pending == StocksOver.Pending.Buy) game.pass();
-            else if (p.pending == StocksOver.Pending.Takeover && i % 3 == 0 && p.balance >= game.getTile(p.pendingTile).price * 12 / 10 && game.getTile(p.pendingTile).owner == p.creditor) game.takeover();
-            else if (p.pending == StocksOver.Pending.Fly) game.pass();
-            else if (game.rollsLeft(who) > 0 || p.bonusRoll) {
-                game.roll();
-                vm.stopPrank();
-                vm.setBlockhash(vm.getBlockNumber(), keccak256(abi.encode("e", i)));
-                vm.roll(vm.getBlockNumber() + 1);
-                vm.startPrank(who);
-                game.reveal(who);
-            }
-            vm.stopPrank();
-        }
-        int256 net;
-        assertGe(game.bank(), 0);
-        uint256 value;
-        for (uint256 i = 0; i < 3; i++) {
-            StocksOver.Player memory p = game.getPlayer(ps[i]);
-            net += p.netIn - int256(p.balance); // dollars that left the table
-            value += p.stockValue;
-        }
-        // players as a group: every dollar that left their tables became stock or went to the bank
-        assertGt(value, 0);
-        assertApproxEqAbs(uint256(net), value + game.bank() - 100e6, 100, "dollars out == stock in + bank");
-    }
-
-    function test_sectorSetDoublesOwnerCut() public {
+    function test_sectorViews() public {
         // squares 1,2,3 are the first sector; 5,6,7 the second
         uint8[3] memory q = game.sectorSquares(6);
         assertEq(q[0], 5); assertEq(q[1], 6); assertEq(q[2], 7);
@@ -640,10 +600,6 @@ contract StocksOverTest is Test {
         assertFalse(game.ownsSet(alice, 1));
         _buyAt(alice, 3);
         assertTrue(game.ownsSet(alice, 1));
-        game.hPlace(bob, 1); // AMC $2 -> toll $0.50 -> 0.005 share = 0.5e6 units
-        game.hLand(bob);
-        assertEq(stocks[0].balanceOf(alice), 0.2e6, "40% cut with the full sector");
-        assertEq(stocks[0].balanceOf(bob), 0.3e6);
         _checkBooks();
     }
 }

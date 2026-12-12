@@ -2,9 +2,9 @@
 
 **Buy it, rent it, take it over.** One shared chalkboard board on Base where every company square is backed by a real stock token. Everyone rolls on the same board, whenever they like.
 
-Built for Base's *Stocks Maxxing* builder quest (Meme & Community Economies track). **Testnet only for now** (Base Sepolia, with test stock tokens).
+Built for Base's *Stocks Maxxing* builder quest (Meme & Community Economies track). Live on Base Sepolia; tokenized stocks (Coinbase B20) exist only on Base mainnet today, so the board uses stand-in stock tokens priced at real Base prices until the mainnet launch.
 
-**Play it:** https://stocksover.vercel.app (Base Sepolia). New wallets get a few cents of test ETH for gas automatically, then one click gives $100 of test USDC on the table. Turn on Quick Play once and every move after that is signature-free for 24 hours. Works on phones and laptops.
+**Play it:** https://stocksover.vercel.app (Base Sepolia). New wallets get a few cents of ETH for gas automatically, then one click puts $100 of USDC on the table. Turn on Quick Play once and every move after that is signature-free for 24 hours. Works on phones and laptops.
 
 | Contract (Base Sepolia) | Address |
 |---|---|
@@ -18,8 +18,9 @@ All addresses: `contracts/deployments/84532.json`.
 
 - Deposit USDC to the table, roll two dice, move around 32 squares.
 - **Company tile, nobody owns it:** buy it for the tile price. That money buys the company's stock, held inside the tile.
-- **Someone owns it:** you pay a toll of 25% of the tile price, and **the toll buys that company's stock**: 80% goes to your wallet, 20% to the owner's. Own all 3 companies of a sector (Meme, Travel, Fintech, Entertainment, Frontier Tech, Everyday Giants, Hardware, Blue Chips) and your cut doubles to 40%. Then you may **take it over** for 120% of the price: 100% buys fresh stock for you inside the tile, the old owner keeps the stock they bought plus 10% in cash, and the bank keeps 10%.
-- **Every dollar becomes stock.** Nobody loses their money to rent; the dice only decide your price. Owners of busy tiles collect free stock (they end up buying *below* market, paid for by everyone else's cuts), players who mostly land on others' tiles pay a small markup. The leaderboard ranks everyone by **price vs market**.
+- **Someone owns it:** you pay rent of 20% of the tile price: 10% to the owner, 10% to the house. Then you may **take it over** for 120% of the price: the house keeps 10%, the previous owner walks away with the stock they bought plus 10% in cash, and the remaining 100% buys fresh stock for you inside the tile.
+- **The tile price always equals the stock inside it**, so a takeover never makes you pay $80 for $16 of stock: every dollar of the price is a dollar of real stock that ends up in your wallet.
+- **Where the stock lives:** while you own a tile, its stock is held by the game contract (so it can't be sold out from under the board). You receive it in your wallet the moment someone takes the tile over, or at the Monday reset.
 - **Fair dice:** a roll is sent first and shown one block later, using the hash of the block the roll landed in. Nobody can know the result when rolling, so bots can't cancel bad rolls. Unshown rolls expire after 256 blocks.
 - **30 rolls a day** per player (Double Down rolls are free), refilled at midnight UTC. **Passing or landing on START pays $0.50** from the bank.
 - **RUMOR:** draw one of 8 cards: Hot Tip (+$0.50), SEC Fine (−$0.50), Surprise Dividend (+$0.10 per tile), Upkeep Bill (−$0.10 per tile), Opening Bell (go to START), Bull Market (forward 1–6), Bear Market (back 1–6), Double Down (roll again).
@@ -30,20 +31,20 @@ All addresses: `contracts/deployments/84532.json`.
 - **Every Monday 00:00 UTC** the board resets: tiles go back to starting prices and every owner receives the stock that was inside their tiles.
 - Not available to US persons.
 
-| Group | Stocks | Starting tile price |
+| Sector | Stocks | Starting tile price |
 |---|---|---|
-| Meme Alley | AMC, HIMS, GME | $2 |
-| On the Move | AAL, RIVN, UBER | $3 |
-| Money Lane | SOFI, PYPL, HOOD | $4 |
-| Snack & Screen | SONY, NFLX, KO | $5 |
-| Frontier | ANT, NVDA, SPCX | $8 |
-| Big Box | AMZN, GOOGL, MCD | $10 |
-| Gadget Row | AAPL, TSLA, AMD | $12 |
-| Penthouse | MSFT, META, LLY | $15 |
+| Meme | AMC, HIMS, GME | $2 |
+| Travel | AAL, RIVN, UBER | $3 |
+| Fintech | SOFI, PYPL, HOOD | $4 |
+| Entertainment | SONY, NFLX, KO | $5 |
+| Frontier Tech | ANT, NVDA, SPCX | $8 |
+| Everyday Giants | AMZN, GOOGL, MCD | $10 |
+| Hardware | AAPL, TSLA, AMD | $12 |
+| Blue Chips | MSFT, META, LLY | $15 |
 
 ## Repo
 
-- `contracts/`: Foundry project.
+- `contracts/`: Solidity contracts.
   - `src/StocksOver.sol`: the whole game.
   - `src/IStockExchange.sol`: what the game needs from a stock exchange.
   - `src/mocks/`: test USDC, test stock tokens, a fixed-price exchange (real Base prices from 2026-12-09) and a USDC faucet.

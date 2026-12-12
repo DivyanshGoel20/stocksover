@@ -22,13 +22,6 @@ export type Player = {
   lastRoll: number; tilesOwned: number; balance: bigint; debt: bigint; creditor: Address;
   rollBlock: bigint; rollDay: number; rollsToday: number; netIn: bigint; stockValue: bigint;
 };
-/** How this player's stock price compares with market: dollars that left their table vs stock value received.
- *  -12 means they got their stock 12% cheaper than market. null until they own a little stock. */
-export function vsMarket(p: Player | null | undefined): number | null {
-  if (!p || p.stockValue < 50_000n) return null;
-  const cost = Number(p.netIn - p.balance), value = Number(p.stockValue);
-  return (cost / value - 1) * 100;
-}
 export const DAILY_ROLLS = 30;
 /** Rolls left today (the contract refills them every UTC day). */
 export const rollsLeft = (p: Player | null | undefined) =>
@@ -172,7 +165,7 @@ async function ensureGas(value: bigint) {
   if ((await pub.getBalance({ address: account })) >= need) return;
   const r = await fetch('/api/drip', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: account }) })
     .then(r => r.json()).catch(() => ({ error: 'gas helper unreachable' }));
-  if (r?.error) throw new Error(`No Base Sepolia ETH for gas (${r.error}). Grab some free at a Base Sepolia faucet and try again.`);
+  if (r?.error) throw new Error(`No ETH for gas (${r.error}). Please try again in a minute.`);
   for (let i = 0; i < 10 && (await pub.getBalance({ address: account })) < need; i++) await new Promise(res => setTimeout(res, 1000));
 }
 

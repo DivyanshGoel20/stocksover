@@ -66,9 +66,8 @@ contract StocksOver {
     }
 
     uint8 public constant SQUARES = 32;
-    uint256 public constant TOLL_BPS = 2500; //        landing on an owned tile buys 25% of the tile price in stock
-    uint256 public constant OWNER_CUT_BPS = 2000; //   ...of which 20% of the stock goes to the owner, 80% to the lander
-    uint256 public constant SET_CUT_BPS = 4000; //     owner of all 3 tiles in a sector gets 40% instead
+    uint256 public constant RENT_BPS = 2000; //        rent = 20% of tile price...
+    uint256 public constant RENT_OWNER_BPS = 1000; //  ...10% to the tile owner, 10% to the bank
     uint256 public constant TAKEOVER_BPS = 12000; //   takeover costs 120% of price
     uint256 public constant OWNER_BPS = 11000; //      previous owner receives 110% of price (bank keeps 10%)
     uint256 public constant FLY_COST = 250_000; //     $0.25
@@ -125,7 +124,6 @@ contract StocksOver {
     event Bought(address indexed player, uint8 indexed tile, uint256 price, uint256 stockAmount);
     event RentPaid(address indexed player, address indexed owner, uint8 indexed tile, uint256 amount);
     event TakenOver(address indexed player, address indexed previousOwner, uint8 indexed tile, uint256 paid, uint256 toOwner, uint256 toBank);
-    event TollPaid(address indexed player, address indexed owner, uint8 indexed tile, uint256 paid, uint256 toPlayer, uint256 toOwner);
     event StockPaidOut(address indexed owner, uint8 indexed tile, address stock, uint256 amount);
     event RollCommitted(address indexed player, uint64 blockNumber);
     event RollForfeited(address indexed player, uint64 blockNumber);
@@ -496,7 +494,7 @@ contract StocksOver {
             address owner = p.creditor;
             uint8 sq = p.pendingTile;
             _clearDebt(p);
-            _payToll(p, me, owner, sq, d);
+            _payRent(p, me, owner, sq, d);
         } else {
             p.balance -= p.debt;
             bank += p.debt;
@@ -532,9 +530,9 @@ contract StocksOver {
                 p.pending = Pending.Buy;
                 p.pendingTile = sq;
             } else if (t.owner != who) {
-                uint256 rent = (t.price * TOLL_BPS) / 10_000;
+                uint256 rent = (t.price * RENT_BPS) / 10_000;
                 if (p.balance >= rent) {
-                    _payToll(p, who, t.owner, sq, rent);
+                    _payRent(p, who, t.owner, sq, rent);
                 } else if (p.tilesOwned > 0) {
                     p.pending = Pending.RentDebt;
                     p.pendingTile = sq;
@@ -555,22 +553,15 @@ contract StocksOver {
         // Start and Safe: nothing happens
     }
 
-    /// Landing on someone's tile: the toll buys that company's stock. 80% goes to the lander, 20% to the owner,
-    /// straight to their wallets. Then the lander may take the tile over.
-    function _payToll(Player storage p, address who, address owner, uint8 sq, uint256 amount) internal {
-        Tile storage t = tiles[sq];
+    /// Landing on someone's tile: rent is 20% of the price, 10% to the owner and 10% to the bank.
+    /// Then the lander may take the tile over.
+    function _payRent(Player storage p, address who, address owner, uint8 sq, uint256 amount) internal {
+        uint256 toOwner = (tiles[sq].price * RENT_OWNER_BPS) / 10_000;
+        if (toOwner > amount) toOwner = amount;
         p.balance -= amount;
-        usdc.approve(address(exchange), amount);
-        uint256 got = exchange.buy(t.stock, amount);
-        uint256 cut = ownsSet(owner, sq) ? SET_CUT_BPS : OWNER_CUT_BPS;
-        uint256 toOwner = (got * cut) / 10_000;
-        IERC20Like(t.stock).transfer(owner, toOwner);
-        IERC20Like(t.stock).transfer(who, got - toOwner);
-        uint256 ownerValue = (amount * cut) / 10_000;
-        players[owner].stockValue += ownerValue;
-        p.stockValue += amount - ownerValue;
+        players[owner].balance += toOwner;
+        bank += amount - toOwner;
         emit RentPaid(who, owner, sq, amount);
-        emit TollPaid(who, owner, sq, amount, got - toOwner, toOwner);
         p.pending = Pending.Takeover;
         p.pendingTile = sq;
         p.creditor = owner; // the takeover offer is only valid against this owner

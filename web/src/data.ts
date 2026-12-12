@@ -22,7 +22,7 @@ audit:'<circle cx="17" cy="17" r="9"/><path d="M23.5 23.5L34 34 M13 17h8 M17 13v
 export const CH = '#F3F0E6';
 export const BOARD_BG = `radial-gradient(ellipse at 30% 30%,#ffffff12,transparent 40%),radial-gradient(ellipse at 75% 70%,#ffffff0d,transparent 35%),${NOISE(0.25, 0.7)},#26352D`;
 export const COLS = ['#F7A8C8', '#FFC48C', '#FFF07A', '#B8F09E', '#8FE3D6', '#A3CCFF', '#D2B8FF', '#FF9E9E'];
-/** Sectors: own all 3 companies of a sector and your cut of every toll there doubles (20% -> 40%). */
+/** Sectors: 8 groups of 3 companies, in board order. */
 export const GROUPS = ['Meme', 'Travel', 'Fintech', 'Entertainment', 'Frontier Tech', 'Everyday Giants', 'Hardware', 'Blue Chips'];
 export const GROUP_ICON = ['popcorn', 'plane', 'bank', 'tv', 'rocket', 'box', 'phone', 'tower'];
 /** ticker, company, USD price of one share on Base (2026-12-09) */

@@ -2,7 +2,7 @@ import './style.css';
 import { parseUnits, type Address } from 'viem';
 import {
   account, connect, disconnect, DEP, CHAIN, PENDING, ZERO, CHAIN_ID, errText, readBoard, readGlobals, readPlayers, readNames,
-  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, rollsLeft, DAILY_ROLLS, vsMarket, readStockBalances, type Player, type Tile,
+  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, rollsLeft, DAILY_ROLLS, readStockBalances, type Player, type Tile,
 } from './chain';
 import {
   BOARD_BG, CARDS, CH, COLS, COMPANIES, GROUPS, GROUP_ICON, SPECIAL, WHEEL, companyIndex, icon, isCompany, rc,
@@ -66,15 +66,7 @@ const st = {
   stocksAt: 0,
 };
 
-/** Company squares of the same sector (3 per sector, in board order). */
-function sectorSquares(sq: number): number[] {
-  const g = Math.floor(companyIndex(sq) / 3);
-  return [0, 1, 2].map(j => { const c = g * 3 + j; return c + Math.floor(c / 3) + 1; });
-}
-const ownsSet = (who: string, sq: number) => sectorSquares(sq).every(q => st.board[q] && same(st.board[q].owner, who));
-const cutOf = (who: string, sq: number) => (ownsSet(who, sq) ? 40 : 20);
-const tollOf = (t: Tile) => (t.price * 2500n) / 10000n;
-const pctHtml = (v: number | null) => v === null ? '<span class="dim">–</span>' : `<b style="color:${v <= 0 ? '#B8F09E' : '#FF9E9E'}">${v <= 0 ? '−' : '+'}${Math.abs(v).toFixed(1)}%</b>`;
+const rentOf = (t: Tile) => (t.price * 2000n) / 10000n;
 const amt = (x: bigint) => (Number(x) / 1e18).toLocaleString('en-US', { maximumFractionDigits: 4 });
 
 // ------------------------------------------------------------------ layout (built once) + partial redraws
@@ -208,8 +200,7 @@ function infoRows(i: number): [string, string][] {
   const rows: [string, string][] = [['1 share', usd(share)], ['Tile price', t ? usd(t.price) : '…'], ['Owner', owner ? nameOf(owner) : 'nobody']];
   if (owner && t) {
     rows.push(['Stock inside', `${(Number(t.stockAmount) / 1e18).toLocaleString('en-US', { maximumFractionDigits: 4 })} ${tk}`]);
-    rows.push(['Landing toll', `${usd(tollOf(t))} of ${tk}`]);
-    rows.push(['Owner\'s cut', `${cutOf(owner, i)}%${ownsSet(owner, i) ? ' · full sector!' : ''}`]);
+    rows.push(['Rent', `${usd(rentOf(t))} (half to the owner)`]);
     rows.push(['Take over', usd((t.price * 12000n) / 10000n)]);
   } else if (t) rows.push(['You would get', `${(Number(t.price) / 1e6 / share).toLocaleString('en-US', { maximumFractionDigits: 4 })} ${tk}`]);
   return rows;
@@ -230,7 +221,7 @@ function cardHtml() {
     ${infoRows(i).map(r => `<div class="row"><span>${r[0]}</span><span>${esc(r[1])}</span></div>`).join('')}</div></div>`;
 }
 
-/** Your stock: what's in your wallet (tolls, takeovers, Monday payouts) + inside your tiles, and your price vs market. */
+/** Your stock: what's in your wallet (takeovers, Monday payouts) + inside your tiles. */
 function myStockHtml() {
   if (!account || !st.me?.joined) return '';
   const held = COMPANIES.map((c, k) => {
@@ -241,18 +232,16 @@ function myStockHtml() {
     return { tk: c[0], a, usd: (Number(a) / 1e18) * c[2] };
   }).filter(x => x.a > 0n).sort((a, b) => b.usd - a.usd);
   const total = held.reduce((s, x) => s + x.usd, 0);
-  const v = vsMarket(st.me);
   return `<div class="card" style="--c:#B8F09E"><div class="cb dashed"></div><div class="ci"><div class="ptitle">your stock <span class="dim">· $${total.toFixed(2)}</span></div>
-    <div class="row"><span>your price vs market</span><span>${pctHtml(v)}</span></div>
-    ${held.length ? `<div class="holdings">${held.slice(0, 8).map(x => `<span class="hold">${amt(x.a)} <b>${x.tk}</b></span>`).join('')}</div>` : '<p class="dim" style="margin:4px 0 0">Land on tiles to start collecting stock.</p>'}
+    ${held.length ? `<div class="holdings">${held.slice(0, 8).map(x => `<span class="hold">${amt(x.a)} <b>${x.tk}</b></span>`).join('')}</div>` : '<p class="dim" style="margin:4px 0 0">Buy tiles to start collecting stock.</p>'}
   </div></div>`;
 }
 
 function playersHtml() {
-  const list = [...st.players].filter(x => !x.p.out || same(x.addr, account)).sort((a, b) => (vsMarket(a.p) ?? 999) - (vsMarket(b.p) ?? 999)).slice(0, 10);
+  const list = [...st.players].filter(x => !x.p.out || same(x.addr, account)).sort((a, b) => (b.p.balance > a.p.balance ? 1 : -1)).slice(0, 10);
   if (!list.length) return '';
-  return `<div class="card" style="--c:${CH}"><div class="cb dashed"></div><div class="ci"><div class="ptitle">best price <span class="dim">· vs market · hover for tiles</span></div>
-    ${list.map(x => `<div class="prow ${same(x.addr, account) ? 'me' : ''}" data-pl="${x.addr}"><i class="dot" style="--pc:${colorOf(x.addr)}">${esc(labelOf(x.addr))}</i><span class="pn">${esc(nameOf(x.addr))}</span><span class="dim">${x.p.tilesOwned} tiles</span><span>${pctHtml(vsMarket(x.p))}</span></div>`).join('')}</div></div>`;
+  return `<div class="card" style="--c:${CH}"><div class="cb dashed"></div><div class="ci"><div class="ptitle">players <span class="dim">· hover to see their tiles</span></div>
+    ${list.map(x => `<div class="prow ${same(x.addr, account) ? 'me' : ''}" data-pl="${x.addr}"><i class="dot" style="--pc:${colorOf(x.addr)}">${esc(labelOf(x.addr))}</i><span class="pn">${esc(nameOf(x.addr))}</span><span class="dim">${x.p.tilesOwned} tiles</span><span>${usd(x.p.balance)}</span></div>`).join('')}</div></div>`;
 }
 
 function evText(e: Ev): string | null {
@@ -260,7 +249,7 @@ function evText(e: Ev): string | null {
   switch (e.eventName) {
     case 'Rolled': return `${n(a.player)} rolled ${a.d1}+${a.d2} → ${tileName(Number(a.to))}`;
     case 'Bought': return `${n(a.player)} bought ${tileName(Number(a.tile))} for ${usd(a.price)}`;
-    case 'RentPaid': return `${n(a.player)} bought ${usd(a.amount)} of ${tileName(Number(a.tile))} on ${n(a.owner)}'s tile`;
+    case 'RentPaid': return `${n(a.player)} paid ${usd(a.amount)} rent to ${n(a.owner)}`;
     case 'Salary': return `${n(a.player)} passed START +${usd(a.amount)}`;
     case 'TakenOver': return `${n(a.player)} took over ${tileName(Number(a.tile))} from ${n(a.previousOwner)}`;
     case 'CardDrawn': return `${n(a.player)} drew <i>${CARDS[Number(a.card)].t}</i>`;
@@ -295,7 +284,7 @@ function drawHeader() {
       <span class="tbl">table <b>${me ? usd(me.balance) : '$0.00'}</b></span>
       <button class="hbtn" data-h="deposit">+ deposit</button>
       ${me?.joined ? '<button class="hbtn ghost" data-h="withdraw">withdraw</button>' : ''}
-      <button class="hbtn green" data-h="faucet" title="Free test USDC straight onto your table (once an hour)">+$100 test</button>
+      <button class="hbtn green" data-h="faucet" title="Free $100 straight onto your table (once an hour)">+$100</button>
       <span class="addr" title="${account}">${esc(st.names.get(account.toLowerCase()) || short(account))}</span>
       <button class="hbtn ghost" data-h="disconnect" title="disconnect">⏏</button>`;
   }
@@ -506,7 +495,7 @@ async function maybeDecide(force = false) {
       <div class="btns center">${me.balance >= cost ? mbtn('buy', `buy · ${usd(cost)}`, '#B8F09E') : mbtn('deposit', 'deposit more', '#FFF07A')}${mbtn('pass', 'skip', CH)}</div>`, COLS[Math.floor(companyIndex(i) / 3)]);
   } else if (me.pending === PENDING.Takeover) {
     const cost = (t.price * 12n) / 10n;
-    choice = await modal(`<div class="rtitle">YOU BOUGHT ${COMPANIES[companyIndex(i)][0]} ON ${esc(nameOf(t.owner).toUpperCase())}'S TILE</div>${tileHeader(i)}
+    choice = await modal(`<div class="rtitle">TAKE OVER ${esc(nameOf(t.owner).toUpperCase())}'S TILE?</div>${tileHeader(i)}
       <p class="big">Take it over for ${usd(cost)}? ${usd(t.price)} buys fresh ${COMPANIES[companyIndex(i)]?.[0] ?? ''} stock for you, ${esc(nameOf(t.owner))} keeps their stock plus ${usd(t.price / 10n)}.</p>${need(me.balance, cost)}
       <div class="btns center">${me.balance >= cost ? mbtn('takeover', `take over · ${usd(cost)}`, '#FF9E9E') : mbtn('deposit', 'deposit more', '#FFF07A')}${mbtn('pass', 'skip', CH)}</div>`, '#FF9E9E');
   } else if (me.pending === PENDING.Fly) {
@@ -518,8 +507,8 @@ async function maybeDecide(force = false) {
   } else if (me.pending === PENDING.RentDebt || me.pending === PENDING.BankDebt) {
     const rent = me.pending === PENDING.RentDebt;
     const mine = st.board.map((x, k) => [x, k] as const).filter(([x]) => same(x.owner, account));
-    choice = await modal(`<div class="rtitle">${rent ? 'TOLL DUE' : 'BILL DUE'}</div>
-      <p class="big">${rent ? `This tile's toll is ${usd(me.debt)} (it buys you stock)` : `You owe the bank ${usd(me.debt)}`}, but you only have ${usd(me.balance)}.</p>
+    choice = await modal(`<div class="rtitle">${rent ? 'RENT DUE' : 'BILL DUE'}</div>
+      <p class="big">${rent ? `You owe ${usd(me.debt)} rent` : `You owe the bank ${usd(me.debt)}`}, but you only have ${usd(me.balance)}.</p>
       <div class="btns center">${me.balance >= me.debt ? mbtn('payDebt', `pay ${usd(me.debt)}`, '#B8F09E') : mbtn('deposit', 'deposit more', '#FFF07A')}</div>
       ${mine.length ? `<p class="dim" style="text-align:center">${rent ? `or give ${esc(nameOf(me.creditor))} one of your tiles:` : 'or sell one of your tiles to the bank (it becomes free for anyone):'}</p>
         <div class="btns center">${mine.map(([x, k]) => mbtn(`settle:${k}`, `${tileName(k)} · ${usd(x.price)}`, '#FFC48C')).join('')}</div>`
@@ -563,7 +552,7 @@ async function quickPlayModal(fromChip = false): Promise<boolean> {
   const cur = st.names.get(account!.toLowerCase()) ?? '';
   const p = modal(`<div class="rtitle">⚡ QUICK PLAY</div>
     <p class="big">Sign <b>once</b> and every roll, buy and takeover happens instantly for 24 hours, with no wallet pop-ups.</p>
-    <p class="dim" style="text-align:center">A small game key is kept in this browser. It can play moves for you but can never withdraw your money.${CHAIN_ID !== 31337 ? ' It also takes 0.0005 test ETH for gas.' : ''}</p>
+    <p class="dim" style="text-align:center">A small game key is kept in this browser. It can play moves for you but can never withdraw your money.${CHAIN_ID !== 31337 ? ' It also takes a tiny bit of ETH for gas.' : ''}</p>
     <div class="namefield"><label for="pname">your name on the board</label><input id="pname" maxlength="20" placeholder="e.g. chalkqueen" value="${esc(cur)}"></div>
     <div class="btns center">${mbtn('on', 'turn on quick play', '#FFF07A')}${mbtn('no', fromChip ? 'cancel' : 'no, sign each move', CH)}</div>`, '#FFF07A');
   let name = cur;
@@ -620,7 +609,7 @@ async function act(a: string, arg?: number, text?: string) {
       case 'buy': {
         const i = st.me!.pendingTile;
         setStatus('buying…'); await tx.buy();
-        sfx.buy(); toast(`You own <b>${tileName(i)}</b>! You get 20% of the stock everyone who lands there buys (40% if you own the whole sector).`, '#B8F09E');
+        sfx.buy(); toast(`You own <b>${tileName(i)}</b>! Anyone who lands here pays rent, and half of it is yours.`, '#B8F09E');
         setStatus(`You own ${tileName(i)}!`); break;
       }
       case 'takeover': {
@@ -647,7 +636,7 @@ async function act(a: string, arg?: number, text?: string) {
         if (!account) { st.busy = false; await doConnect(); return; }
         const left = (st.w?.lastClaim ?? 0) + 3600 - now();
         if (st.w?.lastClaim && left > 0) { setStatus(`Free money again in ${fmtLeft(left)}.`); toast(`Faucet again in ${fmtLeft(left)}`, CH); break; }
-        setStatus('getting $100 test USDC…'); await tx.faucet();
+        setStatus('getting $100…'); await tx.faucet();
         sfx.coin(); setTimeout(() => sfx.coin(), 150);
         toast('+$100 on your table!', '#B8F09E'); setStatus('+$100 on your table. Roll!'); break;
       }
@@ -655,7 +644,7 @@ async function act(a: string, arg?: number, text?: string) {
         if (!account) { st.busy = false; await doConnect(); return; }
         st.busy = false;
         if ((st.w?.usdc ?? 0n) === 0n) {
-          const c = await modal(`<div class="ptitle">No test USDC in your wallet</div><p class="big">Get $100 of free test money straight onto your table instead?</p><div class="btns center">${mbtn('faucet', 'get $100', '#B8F09E')}${mbtn('close', 'cancel', CH)}</div>`);
+          const c = await modal(`<div class="ptitle">No USDC in your wallet</div><p class="big">Get $100 free straight onto your table instead?</p><div class="btns center">${mbtn('faucet', 'get $100', '#B8F09E')}${mbtn('close', 'cancel', CH)}</div>`);
           if (c === 'faucet') await act('faucet');
           return;
         }
@@ -663,7 +652,7 @@ async function act(a: string, arg?: number, text?: string) {
         st.busy = true;
         if (!v) break;
         const amt = parseUnits(String(v), 6);
-        if ((st.w?.allowance ?? 0n) < amt) { setStatus('approve test USDC in your wallet…'); await tx.approve(parseUnits('1000000', 6)); }
+        if ((st.w?.allowance ?? 0n) < amt) { setStatus('approve USDC in your wallet…'); await tx.approve(parseUnits('1000000', 6)); }
         setStatus('depositing…'); await tx.deposit(amt);
         sfx.coin(); toast(`Deposited ${usd(amt)}`, '#B8F09E'); setStatus(`Deposited ${usd(amt)}.`); break;
       }
@@ -739,8 +728,7 @@ async function playLogs(logs: any[]) {
       case 'WheelSpun': await sleep(200); await wheelModal(Number(a.slot)); break;
       case 'Salary': sfx.coin(); toast(`+${usd(a.amount)} for passing START`, '#B8F09E'); break;
       case 'RollForfeited': toast('That roll expired before it was shown, so it was skipped.', '#FFC48C'); break;
-      case 'RentPaid': break;
-      case 'TollPaid': { const tk = COMPANIES[companyIndex(Number(a.tile))][0]; sfx.buy(); setStatus(`You bought ${usd(a.paid)} of ${tk}.`); toast(`+${amt(a.toPlayer)} ${tk} for you · <b style="color:${colorOf(a.owner)}">${esc(nameOf(a.owner))}</b> got a ${amt(a.toOwner)} cut`, '#FFC48C'); break; }
+      case 'RentPaid': sfx.pay(); setStatus(`You paid ${usd(a.amount)} rent to ${nameOf(a.owner)}.`); toast(`You paid ${usd(a.amount)} rent to <b style="color:${colorOf(a.owner)}">${esc(nameOf(a.owner))}</b>`, '#FFC48C'); break;
       case 'Busted': sfx.bust(); await modal(`<div class="rtitle">OUT OF MONEY</div><p class="big">You couldn't pay, so everything you had went to ${a.to === ZERO ? 'the bank' : esc(nameOf(a.to))}. Deposit again to keep playing.</p><div class="btns center">${mbtn('ok', 'ok', '#FF9E9E')}</div>`, '#FF9E9E'); break;
     }
   }
@@ -788,9 +776,8 @@ function onNewEvents(evs: Ev[], initial: boolean) {
   for (const e of evs) {
     if (st.myTxs.has(e.transactionHash)) continue;
     const a = e.args;
-    if (e.eventName === 'TollPaid' && same(a.owner, account) && !same(a.player, account)) {
-      const tk = COMPANIES[companyIndex(Number(a.tile))][0];
-      sfx.notify(); toast(`<b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> landed on your ${tk}: +${amt(a.toOwner)} ${tk} for you, free`, '#B8F09E');
+    if (e.eventName === 'RentPaid' && same(a.owner, account) && !same(a.player, account)) {
+      sfx.notify(); toast(`<b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> landed on your ${tileName(Number(a.tile))}: you got ${usd(a.amount / 2n)} rent`, '#B8F09E');
     } else if (e.eventName === 'TakenOver' && same(a.previousOwner, account)) {
       sfx.bad(); toast(`<b style="color:${colorOf(a.player)}">${esc(nameOf(a.player))}</b> took over your ${tileName(Number(a.tile))}! You keep your stock and got ${usd(a.toOwner)}.`, '#FF9E9E');
     } else if (e.eventName === 'TileHandedOver' && same(a.owner, account)) {
@@ -845,7 +832,7 @@ async function gate(): Promise<boolean> {
   if (country === 'US') { block('StocksOver is not available to people in the United States.'); return false; }
   if (localStorage.getItem('so.notUS') === '1') return true;
   const r = await modal(`<div class="rtitle">BEFORE YOU PLAY</div>
-    <p class="big">StocksOver is a testnet game on ${CHAIN.name}. It is not available to US persons or people located in the United States.</p>
+    <p class="big">StocksOver is not available to US persons or people located in the United States.</p>
     <div class="btns center">${mbtn('yes', "I'm not a US person", '#B8F09E')}${mbtn('no', 'I am in the US', '#FF9E9E')}</div>`, CH, true);
   if (r !== 'yes') { block('Sorry! StocksOver is not available in the United States.'); return false; }
   localStorage.setItem('so.notUS', '1');
