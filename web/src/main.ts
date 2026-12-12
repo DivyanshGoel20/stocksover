@@ -804,10 +804,13 @@ async function refresh(force = false) {
     if (session) st.sessionGas = await sessionGasLeft();
   }
   const initial = st.lastBlock === 0n;
-  const from = st.lastBlock ? st.lastBlock + 1n : (block > 4000n ? block - 4000n : 0n);
+  const back = CHAIN_ID === 31337 ? 4000n : 1200n; // ~40 minutes of history on Base
+  const from = st.lastBlock ? st.lastBlock + 1n : (block > back ? block - back : 0n);
   const start = BigInt(DEP.deployBlock) > from ? BigInt(DEP.deployBlock) : from;
   if (block >= start) {
-    const evs = ((await recentEvents(start).catch(() => [])) as Ev[]).filter(e => {
+    const got = (await recentEvents(start, block).catch(() => null)) as Ev[] | null;
+    if (!got) { if (!st.busy || force) draw(); return; } // RPC hiccup: try the same range again next time
+    const evs = got.filter(e => {
       const k = `${e.transactionHash}:${e.logIndex}`;
       if (st.seen.has(k)) return false;
       st.seen.add(k);

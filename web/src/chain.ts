@@ -220,9 +220,17 @@ export const tx = {
 };
 
 // ------------------------------------------------------------------ activity feed
-export async function recentEvents(fromBlock: bigint) {
-  const logs = await pub.getContractEvents({ ...game, fromBlock });
-  return logs as any[];
+/** Game events from `fromBlock` to `toBlock`. Public RPCs cap eth_getLogs at 200 blocks, so ask in chunks. */
+export async function recentEvents(fromBlock: bigint, toBlock: bigint) {
+  const STEP = CHAIN_ID === 31337 ? 100_000n : 199n;
+  const ranges: [bigint, bigint][] = [];
+  for (let a = fromBlock; a <= toBlock; a += STEP + 1n) ranges.push([a, a + STEP < toBlock ? a + STEP : toBlock]);
+  const out: any[] = [];
+  for (let i = 0; i < ranges.length; i += 4) {
+    const parts = await Promise.all(ranges.slice(i, i + 4).map(([a, b]) => pub.getContractEvents({ ...game, fromBlock: a, toBlock: b })));
+    for (const p of parts) out.push(...p);
+  }
+  return out;
 }
 
 /** Friendly message from a viem error */

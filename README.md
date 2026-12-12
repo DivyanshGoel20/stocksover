@@ -8,9 +8,9 @@ Built for Base's *Stocks Maxxing* builder quest (Meme & Community Economies trac
 
 | Contract (Base Sepolia) | Address |
 |---|---|
-| StocksOver game | [0x7907b7a27cBbe9f0fF186ee489CCCE02AD8F20eC](https://sepolia.basescan.org/address/0x7907b7a27cBbe9f0fF186ee489CCCE02AD8F20eC) |
-| Test USDC faucet | [0x43507e26A8b21ADaEDbbeCB3d5931f43cAB1495F](https://sepolia.basescan.org/address/0x43507e26A8b21ADaEDbbeCB3d5931f43cAB1495F) |
-| Test stock exchange | [0x93dAEb35c356c768660d1a5b78b91f8A9aB2232A](https://sepolia.basescan.org/address/0x93dAEb35c356c768660d1a5b78b91f8A9aB2232A) |
+| StocksOver game | [0x091a300E3a53De560da1127D0f256E525a525b3d](https://sepolia.basescan.org/address/0x091a300E3a53De560da1127D0f256E525a525b3d) |
+| USDC faucet | [0x97E9197850dEeF079AE3Ce000079a2c414e4b490](https://sepolia.basescan.org/address/0x97E9197850dEeF079AE3Ce000079a2c414e4b490) |
+| Stock exchange | [0x8E77b9f52D6Fd07e1B9b1EC017d5ea261B9eaD68](https://sepolia.basescan.org/address/0x8E77b9f52D6Fd07e1B9b1EC017d5ea261B9eaD68) |
 
 All addresses: `contracts/deployments/84532.json`.
 
