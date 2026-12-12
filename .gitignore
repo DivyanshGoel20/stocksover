@@ -10,3 +10,4 @@ contracts/lib/
 dist/
 .anvil-state.json
 .bots.log
+.bots-sepolia.log

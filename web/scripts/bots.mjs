@@ -1,7 +1,7 @@
 // Bot players that keep the shared board busy (local testing and the demo video).
 //   Local:   CHAIN_ID=31337 node scripts/bots.mjs
 //   Sepolia: CHAIN_ID=84532 BOT_KEYS=0xkey1,0xkey2 RPC_URL=... node scripts/bots.mjs   (each bot needs a little ETH)
-// Options: ROUNDS (default: forever), BOTS (how many anvil dev keys to use locally, default 3)
+// Options: ROUNDS (default: forever), PACE (avg seconds between turns), BOTS (how many anvil dev keys to use locally, default 3)
 import fs from 'node:fs';
 import { createPublicClient, createWalletClient, http, parseEventLogs } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -25,6 +25,7 @@ const ANVIL = [
 const keys = process.env.BOT_KEYS ? process.env.BOT_KEYS.split(',') : ANVIL.slice(0, Number(process.env.BOTS ?? 3));
 const pub = createPublicClient({ chain, transport: http(RPC) });
 const ROUNDS = Number(process.env.ROUNDS ?? Infinity);
+const PACE = Number(process.env.PACE ?? 0); // average seconds between a bot's turns (0 = fast)
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const isCompany = i => i % 8 !== 0 && i % 8 !== 4;
 
@@ -88,7 +89,7 @@ async function bot(key, n) {
       console.log(tag, 'error:', (e.shortMessage || e.message).split('\n')[0]);
       await sleep(2000);
     }
-    await sleep(1500 + Math.random() * 3500);
+    await sleep(PACE ? PACE * 1000 * (0.5 + Math.random()) : 1500 + Math.random() * 3500);
   }
 }
 
