@@ -75,7 +75,6 @@ async function bot(key, n) {
         const wait = Number(p.lastRoll) + cd - now;
         if (wait > 0 && !p.bonusRoll) { await sleep(wait * 1000 + 300); continue; }
         if (!p.rollBlock) {
-          if (!p.bonusRoll && Number(await read('rollsLeft', [account.address])) === 0) { console.log(tag, 'out of rolls today'); await sleep(60_000); continue; }
           await send(dep.game, GAME, 'roll');
         }
         let logs;

@@ -8,9 +8,9 @@ Built for Base's *Stocks Maxxing* builder quest (Meme & Community Economies trac
 
 | Contract (Base Sepolia) | Address |
 |---|---|
-| StocksOver game | [0x091a300E3a53De560da1127D0f256E525a525b3d](https://sepolia.basescan.org/address/0x091a300E3a53De560da1127D0f256E525a525b3d) |
-| USDC faucet | [0x97E9197850dEeF079AE3Ce000079a2c414e4b490](https://sepolia.basescan.org/address/0x97E9197850dEeF079AE3Ce000079a2c414e4b490) |
-| Stock exchange | [0x8E77b9f52D6Fd07e1B9b1EC017d5ea261B9eaD68](https://sepolia.basescan.org/address/0x8E77b9f52D6Fd07e1B9b1EC017d5ea261B9eaD68) |
+| StocksOver game | [0x707c8179fE1752e5FeeABEf4671df59091e48cee](https://sepolia.basescan.org/address/0x707c8179fE1752e5FeeABEf4671df59091e48cee) |
+| USDC faucet | [0x1B9D6b6C8d393F44D9E236d140f6C87b44c77A10](https://sepolia.basescan.org/address/0x1B9D6b6C8d393F44D9E236d140f6C87b44c77A10) |
+| Stock exchange | [0x1278dB4Dff3dE9E13505742F24041b92FCF85498](https://sepolia.basescan.org/address/0x1278dB4Dff3dE9E13505742F24041b92FCF85498) |
 
 All addresses: `contracts/deployments/84532.json`.
 
@@ -22,7 +22,7 @@ All addresses: `contracts/deployments/84532.json`.
 - **The tile price always equals the stock inside it**, so a takeover never makes you pay $80 for $16 of stock: every dollar of the price is a dollar of real stock that ends up in your wallet.
 - **Where the stock lives:** while you own a tile, its stock is held by the game contract (so it can't be sold out from under the board). You receive it in your wallet the moment someone takes the tile over, or at the Monday reset.
 - **Fair dice:** a roll is sent first and shown one block later, using the hash of the block the roll landed in. Nobody can know the result when rolling, so bots can't cancel bad rolls. Unshown rolls expire after 256 blocks.
-- **30 rolls a day** per player (Double Down rolls are free), refilled at midnight UTC. **Passing or landing on START pays $0.50** from the bank.
+- **Passing or landing on START pays $0.50** from the bank.
 - **RUMOR:** draw one of 8 cards: Hot Tip (+$0.50), SEC Fine (−$0.50), Surprise Dividend (+$0.10 per tile), Upkeep Bill (−$0.10 per tile), Opening Bell (go to START), Bull Market (forward 1–6), Bear Market (back 1–6), Double Down (roll again).
 - **MARKET WHEEL:** +$1, +$0.50, +$0.25, $0, −$0.25, −$0.50 or −$1, settled with the bank.
 - **FLY ANYWHERE:** pay $0.25 and fly to any company tile, or stay for free.

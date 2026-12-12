@@ -377,28 +377,6 @@ contract StocksOverTest is Test {
         vm.roll(vm.getBlockNumber() + 300);
         game.reveal(alice);
         assertEq(game.getPlayer(alice).pos, 0, "no move");
-        assertEq(game.rollsLeft(alice), 29, "roll used up");
-    }
-
-    function test_dailyRollEnergy() public {
-        uint256 i;
-        while (game.rollsLeft(alice) > 0 || game.getPlayer(alice).bonusRoll) {
-            if (game.getPlayer(alice).pending == StocksOver.Pending.RentDebt) {
-                vm.prank(alice);
-                game.payDebt();
-            }
-            _rollReveal(alice, keccak256(abi.encode(i++)));
-        }
-        assertGe(i, 30);
-        if (game.getPlayer(alice).pending == StocksOver.Pending.RentDebt) {
-            vm.prank(alice);
-            game.payDebt();
-        }
-        vm.prank(alice);
-        vm.expectRevert("no rolls left today");
-        game.roll();
-        vm.warp(vm.getBlockTimestamp() + 1 days);
-        assertEq(game.rollsLeft(alice), 30, "refills each UTC day");
     }
 
     function test_salaryForPassingStart() public {
@@ -433,7 +411,7 @@ contract StocksOverTest is Test {
                 game.takeover();
             } else if (p.pending == StocksOver.Pending.Fly && p.balance >= 0.25e6) {
                 game.fly(uint8(1 + (i % 3)));
-            } else if (game.rollsLeft(who) > 0 || p.bonusRoll) {
+            } else {
                 game.roll();
                 vm.stopPrank();
                 vm.setBlockhash(vm.getBlockNumber(), keccak256(abi.encode("h", i)));

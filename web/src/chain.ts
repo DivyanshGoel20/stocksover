@@ -22,10 +22,6 @@ export type Player = {
   lastRoll: number; tilesOwned: number; balance: bigint; debt: bigint; creditor: Address;
   rollBlock: bigint; rollDay: number; rollsToday: number; netIn: bigint; stockValue: bigint;
 };
-export const DAILY_ROLLS = 30;
-/** Rolls left today (the contract refills them every UTC day). */
-export const rollsLeft = (p: Player | null | undefined) =>
-  !p ? DAILY_ROLLS : p.rollDay !== Math.floor(Date.now() / 86_400_000) ? DAILY_ROLLS : DAILY_ROLLS - p.rollsToday;
 export const PENDING = { None: 0, Buy: 1, Takeover: 2, Fly: 3, RentDebt: 4, BankDebt: 5 } as const;
 export const ZERO = '0x0000000000000000000000000000000000000000';
 
@@ -241,7 +237,6 @@ export function errText(e: any): string {
   if (reason === 'owner changed') return 'Someone else took that tile first.';
   if (/insufficient funds|exceeds the balance/i.test(m)) return 'Out of gas money. Add a little ETH (or restart Quick Play).';
   if (reason === 'cooldown') return 'Wait a moment before rolling again.';
-  if (reason === 'no rolls left today') return 'No rolls left today. They refill at midnight UTC.';
   if (reason === 'roll in progress') return 'Finish your roll first.';
   if (reason) return reason;
   return m.split('\n')[0].slice(0, 160);

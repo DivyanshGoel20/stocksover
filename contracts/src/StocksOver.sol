@@ -60,7 +60,7 @@ contract StocksOver {
         address creditor; //   tile owner owed rent while pending is RentDebt
         uint64 rollBlock; //   block of a committed roll waiting for reveal (0 = none)
         uint32 rollDay; //     UTC day of rollsToday
-        uint16 rollsToday; //  rolls used today (DAILY_ROLLS per day)
+        uint16 rollsToday; //  unused (kept for layout)
         int256 netIn; //       deposits minus withdrawals
         uint256 stockValue; // USDC value (at purchase) of all stock this player received through the game
     }
@@ -74,7 +74,6 @@ contract StocksOver {
     uint256 public constant CARD_CASH = 500_000; //    Hot Tip / SEC Fine: $0.50
     uint256 public constant PER_TILE = 100_000; //     Surprise Dividend / Upkeep Bill: $0.10 per tile owned
     uint8 public constant MAX_CHAIN = 3; //            Bull/Bear Market can chain into another Rumor at most 3 times
-    uint16 public constant DAILY_ROLLS = 30; //        roll energy per player per UTC day (Double Down rolls are free)
     uint256 public constant SALARY = 500_000; //       $0.50 from the bank for passing or landing on START
     uint256 public constant REVEAL_WINDOW = 256; //    blocks; older rolls are forfeited
 
@@ -319,13 +318,6 @@ contract StocksOver {
             p.bonusRoll = false;
         } else {
             require(block.timestamp >= uint256(p.lastRoll) + rollCooldown, "cooldown");
-            uint32 day = uint32(block.timestamp / 1 days);
-            if (p.rollDay != day) {
-                p.rollDay = day;
-                p.rollsToday = 0;
-            }
-            require(p.rollsToday < DAILY_ROLLS, "no rolls left today");
-            p.rollsToday++;
         }
         p.lastRoll = uint40(block.timestamp);
         p.rollBlock = uint64(block.number);
@@ -749,11 +741,6 @@ contract StocksOver {
         for (uint256 i = 0; i < who.length; i++) out[i] = nameOf[who[i]];
     }
 
-    function rollsLeft(address who) external view returns (uint256) {
-        Player storage p = players[who];
-        if (p.rollDay != uint32(block.timestamp / 1 days)) return DAILY_ROLLS;
-        return DAILY_ROLLS - p.rollsToday;
-    }
 
     function getPlayer(address who) external view returns (Player memory) {
         return players[who];

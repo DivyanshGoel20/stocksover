@@ -2,7 +2,7 @@ import './style.css';
 import { parseUnits, type Address } from 'viem';
 import {
   account, connect, disconnect, DEP, CHAIN, PENDING, ZERO, CHAIN_ID, errText, readBoard, readGlobals, readPlayers, readNames,
-  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, rollsLeft, DAILY_ROLLS, readStockBalances, type Player, type Tile,
+  readWallet, recentEvents, pub, tx, wallets, session, loadSession, startSession, sessionGasLeft, readStockBalances, type Player, type Tile,
 } from './chain';
 import {
   BOARD_BG, CARDS, CH, COLS, COMPANIES, GROUPS, GROUP_ICON, SPECIAL, WHEEL, companyIndex, icon, isCompany, rc,
@@ -177,7 +177,7 @@ function drawCenter() {
   else if (me.out) sub = 'out of money: deposit to play again';
   else if (st.flyPick) sub = 'click a company tile to fly there';
   $('sub').textContent = sub;
-  $('meta').innerHTML = `${st.me?.joined ? `<span>rolls left <b>${rollsLeft(st.me)}</b>/${DAILY_ROLLS} today</span>` : ''}<span>bank ${usd(st.g.bank)}</span><span>season ${st.g.season} · board resets Monday in <b id="reset">${fmtLeft(st.g.seasonEnd - now())}</b></span>`;
+  $('meta').innerHTML = `<span>bank ${usd(st.g.bank)}</span><span>season ${st.g.season} · board resets Monday in <b id="reset">${fmtLeft(st.g.seasonEnd - now())}</b></span>`;
   setStatus(st.status);
 }
 
@@ -318,7 +318,6 @@ function tick() {
     else if (me.pending === PENDING.Buy || me.pending === PENDING.Takeover || me.pending === PENDING.Fly) label = 'DECIDE';
     else if (me.rollBlock && me.rollBlock !== 0n) label = 'SHOW ROLL';
     else if (me.bonusRoll) label = 'ROLL AGAIN';
-    else if (rollsLeft(me) <= 0) { dis = true; label = `REFILL ${fmtLeft(86400 - (now() % 86400))}`; }
     else {
       const left = me.lastRoll + st.g.cooldown - now();
       if (left > 0) { dis = true; label = `WAIT ${left}s`; }
